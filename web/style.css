@@ -1,0 +1,89 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #080d1a;
+  color: #eef4ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 50% 0, #14264a 0, transparent 55%),
+    #080d1a;
+}
+
+main {
+  width: min(100% - 32px, 900px);
+  margin: 0 auto;
+  padding: 32px 0 24px;
+  text-align: center;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #9ab8ed;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 8px 0;
+  font-size: clamp(2rem, 7vw, 3.5rem);
+  letter-spacing: 0.08em;
+}
+
+.intro {
+  margin: 0 auto 24px;
+  color: #bdc9df;
+}
+
+.game-panel {
+  overflow: hidden;
+  border: 1px solid #283653;
+  border-radius: 12px;
+  background: #111827;
+  box-shadow: 0 20px 70px #0008;
+}
+
+#status {
+  margin: 0;
+  padding: 18px;
+  color: #bdc9df;
+}
+
+#game iframe {
+  display: block;
+  width: 100%;
+  height: 780px;
+  border: 0;
+  background: #111827;
+}
+
+footer {
+  padding: 10px 0;
+  color: #bdc9df;
+  font-size: 0.95rem;
+}
+
+footer p {
+  margin: 8px 0;
+}
+
+@media (max-width: 640px) {
+  main {
+    width: min(100% - 16px, 900px);
+    padding-top: 20px;
+  }
+
+  #game iframe {
+    height: 720px;
+  }
+}

@@ -63,6 +63,33 @@ python main.py
 
 Click **START GAME** in the lobby to begin.
 
+## Play in a Browser
+
+The browser version runs the same Python game in Pyodide and displays its
+Tkinter/turtle window with `tkinter-web-backend`. It is built as a static site
+and can be hosted on GitHub Pages; no game server is required.
+
+To build and test the site locally:
+
+```bash
+python scripts/build_web.py
+python -m http.server 8000 --directory dist
+```
+
+Open `http://localhost:8000` in a modern browser. The first load downloads
+Pyodide and the Python packages, so it can take a little while. Browser
+high scores are saved in that browser's local storage; desktop high scores
+continue to use `high_score.txt`.
+
+Pyodide omits the standard-library `turtle` module, so the browser build
+includes CPython 3.13's unmodified `turtle.py` source in `web/vendor/`.
+Its original permissive license notice is retained in that file.
+
+The GitHub Actions workflow builds and publishes the site on pushes to
+`main`. Enable **Settings → Pages → Build and deployment → Source: GitHub
+Actions** once in the repository settings. The public URL will be
+`https://kfiry77.github.io/spacewar/`.
+
 ## Controls
 
 | Action | Control |
@@ -106,6 +133,10 @@ main.py                       Main game implementation
 prepare_transparent_assets.py Generates transparent and recolored GIF assets
 assets/                       Background and sprite assets
 high_score.txt                Persisted high score
+web/                          Static browser page and Pyodide bootstrap
+web/vendor/turtle.py          CPython turtle module for Pyodide
+scripts/build_web.py          Creates the static GitHub Pages site in dist/
+.github/workflows/pages.yml   Builds and deploys the browser version
 LICENSE                       MIT license
 ```
 

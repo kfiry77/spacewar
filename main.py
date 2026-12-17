@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import atexit
+import sys
 from PIL import Image
 
 # =========================
@@ -205,11 +206,20 @@ last_score = 0
 high_score_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "high_score.txt")
 
 
-try:
-    with open(high_score_file, "r", encoding="utf-8") as file:
-        high_score = max(0, int(file.read().strip()))
-except (FileNotFoundError, ValueError):
-    high_score = 0
+if sys.platform == "emscripten":
+    from js import localStorage
+
+    stored_high_score = localStorage.getItem("spacewar.high-score")
+    try:
+        high_score = max(0, int(str(stored_high_score or "0")))
+    except ValueError:
+        high_score = 0
+else:
+    try:
+        with open(high_score_file, "r", encoding="utf-8") as file:
+            high_score = max(0, int(file.read().strip()))
+    except (FileNotFoundError, ValueError):
+        high_score = 0
 
 ship_speed = 8
 moving_left = False
@@ -1185,11 +1195,16 @@ def end_game():
 
     if last_score > high_score:
         high_score = last_score
-        try:
-            with open(high_score_file, "w", encoding="utf-8") as file:
-                file.write(str(high_score))
-        except OSError:
-            pass
+        if sys.platform == "emscripten":
+            from js import localStorage
+
+            localStorage.setItem("spacewar.high-score", str(high_score))
+        else:
+            try:
+                with open(high_score_file, "w", encoding="utf-8") as file:
+                    file.write(str(high_score))
+            except OSError:
+                pass
 
     ship.hideturtle()
     clear_game_objects()
