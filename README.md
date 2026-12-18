@@ -80,6 +80,8 @@ Open `http://localhost:8000` in a modern browser. The first load downloads
 Pyodide and the Python packages, so it can take a little while. Browser
 high scores are saved in that browser's local storage; desktop high scores
 continue to use `high_score.txt`.
+The browser game fills the available page height, with controls and status in
+the sidebar; it resizes with the browser window.
 
 Pyodide omits the standard-library `turtle` module, so the browser build
 includes CPython 3.13's unmodified `turtle.py` source in `web/vendor/`.

@@ -24,7 +24,31 @@ function openGamePage(html) {
     frame.contentWindow.postMessage(channel.port2, "*", [channel.port2]);
   }, { once: true });
 
-  frame.srcdoc = String(html);
+  frame.srcdoc = String(html).replace(
+    "</head>",
+    `<style>
+      html.embedded body { width: 100%; height: 100%; padding: 0; overflow: hidden; }
+      #desktop > .tkw-window.bare:first-child {
+        top: 0 !important;
+        left: 0 !important;
+        box-shadow: none;
+      }
+    </style>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const observer = new MutationObserver(() => {
+          const app = window.tkweb?.apps.values().next().value;
+          const root = app?.windows.get(".");
+          if (root?.desc?.overrideredirect && (root.desc.x !== 0 || root.desc.y !== 0)) {
+            window.tkweb.send({ t: "wm", app: app.id, win: ".", op: "move", x: 0, y: 0 });
+          }
+        });
+        observer.observe(document.getElementById("desktop"), {
+          attributes: true, childList: true, subtree: true,
+        });
+      });
+    </script></head>`,
+  );
   gameElement.replaceChildren(frame);
   return channel.port1;
 }
@@ -71,8 +95,30 @@ import tkinter_web.embed
 
 sys.path.insert(0, "/home/pyodide")
 tkinter_web.embed.setup(open_game_page)
-runpy.run_path("main.py", run_name="__main__")
+game = runpy.run_path("main.py", run_name="__main__")
+game_window = game["window"]
+game_window.overrideredirect(True)
+game_window.minsize(1, 1)
+game_canvas = game["screen"].getcanvas()._canvas
+game_canvas.configure(borderwidth=0, highlightthickness=0)
+game_canvas.grid_configure(padx=0, pady=0)
+
+def resize_game_window(width, height):
+    game_window.geometry(f"{width}x{height}+0+0")
 `);
+  const resizeGameWindow = pyodide.globals.get("resize_game_window");
+  const resizeObserver = new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect;
+    if (width > 0 && height > 0) {
+      try {
+        resizeGameWindow(Math.round(width), Math.round(height));
+      } catch (error) {
+        console.error(error);
+        setStatus(`The game could not resize: ${error.message}`);
+      }
+    }
+  });
+  resizeObserver.observe(gameElement);
   setStatus("Space War is ready. Click START GAME to play.");
 }
 
