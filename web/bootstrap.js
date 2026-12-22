@@ -59,9 +59,13 @@ async function startGame() {
 
   setStatus("Loading game libraries…");
   await pyodide.loadPackage(["micropip", "pillow"]);
+  pyodide.globals.set(
+    "backend_wheel_url",
+    new URL("vendor/tkinter_web_backend-0.1.4-py3-none-any.whl", document.baseURI).href,
+  );
   await pyodide.runPythonAsync(`
 import micropip
-await micropip.install("tkinter-web-backend==0.1.4")
+await micropip.install(backend_wheel_url)
 `);
 
   setStatus("Preparing game files…");
