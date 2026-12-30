@@ -96,6 +96,18 @@ the page is reloaded; desktop profiles are saved in `players.json`.
 The browser game fills the available page height, with controls and status in
 the sidebar; it resizes with the browser window.
 
+The build downloads and verifies the Tkinter web backend wheel and includes it
+in the site, so browsers do not need to fetch it from PyPI. If your build
+machine cannot reach PyPI, download the `tkinter_web_backend-0.1.4-py3-none-any.whl`
+wheel on another network, then build with:
+
+```bash
+SPACEWAR_BACKEND_WHEEL=/path/to/tkinter_web_backend-0.1.4-py3-none-any.whl python scripts/build_web.py
+```
+
+After the updated site is deployed, the wheel can also be downloaded from its
+`vendor/` directory. Pyodide and Pillow still load from their CDN.
+
 Pyodide omits the standard-library `turtle` module, so the browser build
 includes CPython 3.13's unmodified `turtle.py` source in `web/vendor/`.
 Its original permissive license notice is retained in that file.
@@ -187,3 +199,4 @@ python prepare_transparent_assets.py
 ## License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
+
