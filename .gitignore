@@ -1,5 +1,8 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
+coins.txt
+players.json
+last_player.txt
 *.py[codz]
 *$py.class
 

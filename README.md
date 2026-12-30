@@ -1,18 +1,22 @@
 # SPACE WAR
 
-SPACE WAR is a single-player arcade shooter built with Python, Turtle graphics, and Pillow. Defend against waves of enemy ships, collect bonus supplies, advance through levels, and defeat a boss every ten levels.
+SPACE WAR is a single-player arcade shooter built with Python, Turtle graphics, and Pillow. Defend against waves of enemy ships, collect bonus supplies, advance through levels, and defeat a boss every seven levels.
 
 ## Features
 
 - Mouse and keyboard controls
 - Resizable game window
+- Centered playfield with controls on the left and live game stats on the right
 - Enemy waves that become faster and more numerous over time
 - Three boss attack phases
 - Health, ammo, score, level, and high-score tracking
 - Ammo regeneration and collectible ammo, health, and score bonuses
 - Power Shot, shield, and Triple Score power-ups
 - Pause/resume flow with a three-second countdown
-- Local high-score persistence in `high_score.txt`
+- Lobby Shop button with a placeholder screen for future coin purchases
+- Separate player profiles for each entered name, including high scores and coins
+- Player passwords of up to six digits, stored as salted PBKDF2 hashes
+- Lobby leaderboard showing the top 10 player high scores
 - Custom ship, enemy, laser, background, and particle graphics
 
 ## Requirements
@@ -61,7 +65,15 @@ From the project directory:
 python main.py
 ```
 
-Click **START GAME** in the lobby to begin.
+On the first launch, enter a name and create a password before the lobby opens.
+The game remembers the last player and loads that profile automatically next
+time. Use **SWITCH PLAYER** in the lobby to choose another profile; a password
+is required to open an existing password-protected profile. Passwords must be
+1-6 digits and are stored as salted hashes, not plaintext.
+
+These are local game profiles, not server accounts. A short numeric password
+and local storage cannot protect profile data from someone with access to the
+computer or browser storage.
 
 ## Play in a Browser
 
@@ -78,8 +90,9 @@ python -m http.server 8000 --directory dist
 
 Open `http://localhost:8000` in a modern browser. The first load downloads
 Pyodide and the Python packages, so it can take a little while. Browser
-high scores are saved in that browser's local storage; desktop high scores
-continue to use `high_score.txt`.
+mode automatically uses a temporary `Web Player` profile without a login
+prompt, player switching, or browser storage. Web progress is discarded when
+the page is reloaded; desktop profiles are saved in `players.json`.
 The browser game fills the available page height, with controls and status in
 the sidebar; it resizes with the browser window.
 
@@ -109,20 +122,39 @@ Actions** once in the repository settings. The public URL will be
 
 ## Gameplay
 
-The player starts with 1,000 HP and 30 ammo.
+The player starts with 1,000 HP and 20 ammo. Ammo capacity is 1,000, while its
+HUD meter is full at 300. All HUD meters are horizontal and grouped on the
+far-left side of the game; health fills at 3,000 HP but is not capped. Boss
+fights display hits remaining, and blue charge meters show available Power
+Shot, Shield, and Triple Score charges.
 
 - Normal shots consume one ammo unit.
-- Ammo regenerates by two units every three seconds, up to 1,000.
+- Ammo regenerates by one unit every 3.5 seconds, up to 1,000.
 - Destroying an enemy awards 100 points, or 300 points while Triple Score is active.
-- Every 1,750 points raises the level.
-- A boss appears at levels divisible by ten.
-- Defeating a boss awards 3,000 points.
-- Bonus ships can provide health, ammo, or extra score.
+- Leveling up starts at 10 kills and increases by one each level, with the
+  current tens digit added from each multiple of ten onward. For example, level
+  20 requires 31 kills and level 21 requires 32.
+- The HUD shows both kills toward the current level and total enemy ships
+  destroyed during the run, including bosses and collected bonus ships, each
+  counted once.
+- Collecting a bonus ship counts as one total kill and two kills toward the
+  next level.
+- A boss appears at levels divisible by nine (9, 18, 27, and so on).
+- Defeating a boss awards 3,000 points and advances two levels (for example,
+  defeating the level 27 boss starts you at level 29).
+- The boss moves faster each time it appears, up to a maximum speed.
+- Bonus ships can provide health, 40 ammo, or extra score.
+- A special coin ship appears at every level divisible by seven. Destroy it to
+  double coin earnings for 15 seconds.
+- Coins persist between games and are shown in the HUD and lobby. Earn 2 for a
+  regular enemy, 3 for a bonus ship, 5 for a boss, 1 per level, and 4 extra on
+  reaching a level divisible by ten.
 - The ship, enemy, and boss projectiles can damage the player unless blocked by the shield.
 
 ### Power-ups
 
-Power Shot, Shield, and Triple Score charges are granted as levels increase.
+Power Shot charges are granted every five levels. Shield and Triple Score
+charges are granted as levels increase.
 
 - **Power Shot (`K`)**: fires a wide horizontal volley.
 - **Shield (`J`)**: blocks regular damage for 15 seconds. Boss attacks marked as shield-piercing can still deal damage.

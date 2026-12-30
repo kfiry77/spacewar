@@ -1,12 +1,17 @@
 import turtle
 import random
+import json
+import hashlib
+import hmac
 import math
 import os
+import secrets
 import shutil
 import tempfile
 import atexit
 import sys
 from PIL import Image
+from tkinter import simpledialog
 
 # =========================
 # הגדרות המשחק
@@ -15,13 +20,13 @@ from PIL import Image
 screen = turtle.Screen()
 screen.title("SPACE WAR! 🚀")
 screen.bgcolor("black")
-screen.setup(600, 700)
+screen.setup(1000, 700)
 screen.tracer(0)
 screen.mode("world")
 
 window = screen.getcanvas().winfo_toplevel()
 window.resizable(True, True)
-window.minsize(480, 560)
+window.minsize(800, 560)
 base_tk_scaling = float(window.tk.call("tk", "scaling"))
 
 resize_job = None
@@ -65,10 +70,17 @@ def set_sprite(turtle_object, sprite_path):
     turtle_object.shape(scaled_sprite_path(sprite_path, view_scale))
 
 
+def set_bullet_shape(bullet, shape):
+    if shape == "circle":
+        bullet.shape(shape)
+    else:
+        set_sprite(bullet, shape)
+
+
 def resize_game_view(width, height):
     global view_bounds, view_scale
 
-    scale = min(width / 600, height / 700)
+    scale = min(width / 1000, height / 700)
     if scale <= 0:
         return
 
@@ -113,6 +125,11 @@ def apply_scheduled_game_view_resize(width, height):
 
     resize_job = None
     resize_game_view(width, height)
+    if "draw_coin_badge" in globals():
+        draw_coin_badge()
+    if globals().get("lobby_shop_visible", False):
+        draw_lobby_shop_back_button()
+        draw_lobby_shop_carousel()
 
 
 screen.getcanvas().bind("<Configure>", schedule_game_view_resize, add="+")
@@ -162,8 +179,8 @@ def set_background(image_path):
 
 
 def set_game_background_for_level():
-    red_steps = level // 10
-    tint_strength = min(0.75, red_steps * 0.1)
+    red_steps = min(level // 9, 10)
+    tint_strength = red_steps * 0.075
     tinted_background_path = os.path.join(
         tinted_background_dir,
         f"game_background_red_{red_steps}.gif"
@@ -186,40 +203,343 @@ def set_game_background_for_level():
 
 
 # נתוני השחקן
+hp_meter_max = 3000
+max_ammo = 1000
+ammo_meter_max = 300
 hp = 1000
-ammo = 30
+ammo = 20
 power_shots = 0
 shield_charges = 0
 triple_charges = 0
+next_run_power_shots = 0
+next_run_shield_charges = 0
+next_run_triple_charges = 0
+bonus_ammo_upgrade_level = 0
+bonus_hp_upgrade_level = 0
+bonus_score_upgrade_level = 0
+power_shot_upgrade_level = 0
+shield_upgrade_level = 0
 triple_active = False
 shield_active = False
 score = 0
 level = 1
+enemy_kills = 0
+total_kills = 0
 game_over = False
 game_started = False
 game_paused = False
+revive_offer_active = False
+revive_offer_seconds = 0
+revive_offer_error = ""
+revive_immunity_active = False
+revive_immunity_token = 0
 resume_countdown_active = False
 resume_countdown_seconds = 0
 high_score = 0
+coins = 0
+coin_multiplier_active = False
+coin_multiplier_token = 0
 last_score = 0
+current_player_name = None
+player_profiles = {}
+leaderboard_visible = False
+lobby_shop_page = 0
+lobby_shop_visible = False
+LOBBY_SHOP_PAGES = (
+    "Player Upgrade",
+    "Bonus Spaceship Upgrades",
+    "Upgrade Gadgets",
+    "Buy Gadgets",
+    "Buy Skins",
+)
+GAME_SHOP_ITEMS = (
+    ("power_shot", "POWER SHOT", 2999, 100, 60),
+    ("shield", "SHIELD", 999, 45, 5),
+    ("triple", "TRIPLE SCORE", 999, -10, -50),
+)
+LOBBY_SHOP_PURCHASE_ITEMS = (
+    ("power_shot", "POWER SHOT", 1999),
+    ("shield", "SHIELD",499),
+    ("triple", "TRIPLE SCORE", 499),
+)
+BONUS_UPGRADE_COSTS = (4999, 5999, 7999)
+POWER_SHOT_UPGRADE_COSTS = (4999, 6499, 7999)
+SHIELD_UPGRADE_COSTS = (4999, 6749, 7999)
 
-high_score_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "high_score.txt")
+
+def kills_required_for_level(level_number):
+    return 10 + level_number - 1 + level_number // 10
+
+
+def leaderboard_entries():
+    entries = []
+    for profile in player_profiles.values():
+        if not isinstance(profile, dict):
+            continue
+        name = profile.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            points = max(0, int(profile.get("high_score", 0)))
+        except (OverflowError, TypeError, ValueError):
+            points = 0
+        entries.append((points, name.strip()))
+
+    entries.sort(key=lambda entry: (-entry[0], entry[1].casefold()))
+    return entries[:10]
+
+
+password_hash_iterations = 310000
+
+
+player_profiles_file = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "players.json"
+)
+last_player_file = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "last_player.txt"
+)
 
 
 if sys.platform == "emscripten":
-    from js import localStorage
-
-    stored_high_score = localStorage.getItem("spacewar.high-score")
-    try:
-        high_score = max(0, int(str(stored_high_score or "0")))
-    except ValueError:
-        high_score = 0
+    player_profiles = {}
 else:
     try:
-        with open(high_score_file, "r", encoding="utf-8") as file:
-            high_score = max(0, int(file.read().strip()))
-    except (FileNotFoundError, ValueError):
-        high_score = 0
+        with open(player_profiles_file, "r", encoding="utf-8") as file:
+            player_profiles = json.load(file)
+    except FileNotFoundError:
+        player_profiles = {}
+    except (OSError, ValueError) as error:
+        print(f"Could not load player profiles: {error}")
+        player_profiles = {}
+
+if not isinstance(player_profiles, dict):
+    player_profiles = {}
+
+
+def save_last_player_name(name):
+    if sys.platform == "emscripten":
+        return
+
+    try:
+        with open(last_player_file, "w", encoding="utf-8") as file:
+            file.write(name)
+    except OSError as error:
+        print(f"Could not save last player: {error}")
+
+
+def load_last_player_name():
+    if sys.platform == "emscripten":
+        return None
+
+    try:
+        with open(last_player_file, "r", encoding="utf-8") as file:
+            name = file.read().strip()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        print(f"Could not load last player: {error}")
+        return None
+
+    if (
+        not name or
+        len(name) > 24 or
+        name.casefold() not in player_profiles
+    ):
+        return None
+    return name
+
+
+def save_player_profile():
+    if current_player_name is None:
+        return
+
+    profile_key = current_player_name.casefold()
+    existing_profile = player_profiles.get(profile_key, {})
+    credentials = {}
+    if isinstance(existing_profile, dict):
+        credentials = {
+            key: existing_profile[key]
+            for key in ("password_salt", "password_hash")
+            if key in existing_profile
+        }
+
+    player_profiles[profile_key] = {
+        "name": current_player_name,
+        "high_score": high_score,
+        "coins": coins,
+        "last_score": last_score,
+        "next_run_power_shots": next_run_power_shots,
+        "next_run_shield_charges": next_run_shield_charges,
+        "next_run_triple_charges": next_run_triple_charges,
+        "bonus_ammo_upgrade_level": bonus_ammo_upgrade_level,
+        "bonus_hp_upgrade_level": bonus_hp_upgrade_level,
+        "bonus_score_upgrade_level": bonus_score_upgrade_level,
+        "power_shot_upgrade_level": power_shot_upgrade_level,
+        "shield_upgrade_level": shield_upgrade_level,
+        **credentials,
+    }
+    if sys.platform == "emscripten":
+        return
+
+    profiles_json = json.dumps(player_profiles, ensure_ascii=False)
+    try:
+        with open(player_profiles_file, "w", encoding="utf-8") as file:
+            file.write(profiles_json)
+    except OSError as error:
+        print(f"Could not save player profile: {error}")
+
+
+def load_player_profile(name):
+    global current_player_name, high_score, coins, last_score
+    global next_run_power_shots, next_run_shield_charges, next_run_triple_charges
+    global bonus_ammo_upgrade_level, bonus_hp_upgrade_level
+    global bonus_score_upgrade_level, power_shot_upgrade_level
+    global shield_upgrade_level
+
+    current_player_name = name
+    profile = player_profiles.get(name.casefold(), {})
+    if not isinstance(profile, dict):
+        profile = {}
+
+    def stored_value(key):
+        try:
+            return max(0, int(profile.get(key, 0)))
+        except (OverflowError, TypeError, ValueError):
+            return 0
+
+    high_score = stored_value("high_score")
+    coins = stored_value("coins")
+    last_score = stored_value("last_score")
+    next_run_power_shots = stored_value("next_run_power_shots")
+    next_run_shield_charges = stored_value("next_run_shield_charges")
+    next_run_triple_charges = stored_value("next_run_triple_charges")
+    bonus_ammo_upgrade_level = min(
+        3,
+        stored_value("bonus_ammo_upgrade_level")
+    )
+    bonus_hp_upgrade_level = min(
+        3,
+        stored_value("bonus_hp_upgrade_level")
+    )
+    bonus_score_upgrade_level = min(
+        3,
+        stored_value("bonus_score_upgrade_level")
+    )
+    power_shot_upgrade_level = min(
+        3,
+        stored_value("power_shot_upgrade_level")
+    )
+    shield_upgrade_level = min(
+        3,
+        stored_value("shield_upgrade_level")
+    )
+    save_player_profile()
+    save_last_player_name(name)
+
+
+def is_valid_password(password):
+    return (
+        isinstance(password, str) and
+        1 <= len(password) <= 6 and
+        all("0" <= digit <= "9" for digit in password)
+    )
+
+
+def hash_player_password(password, salt):
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        password_hash_iterations
+    )
+
+
+def password_matches(password, profile):
+    try:
+        salt = bytes.fromhex(profile["password_salt"])
+        expected_hash = bytes.fromhex(profile["password_hash"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+    if len(salt) != 16 or len(expected_hash) != 32:
+        return False
+
+    actual_hash = hash_player_password(password, salt)
+    return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def ask_for_password(prompt):
+    return simpledialog.askstring(
+        "SPACE WAR",
+        prompt,
+        parent=screen.getcanvas(),
+        show="*"
+    )
+
+
+def set_player_password(name, password):
+    profile_key = name.casefold()
+    profile = player_profiles.get(profile_key, {})
+    if not isinstance(profile, dict):
+        profile = {}
+
+    salt = secrets.token_bytes(16)
+    profile["name"] = name
+    profile["password_salt"] = salt.hex()
+    profile["password_hash"] = hash_player_password(password, salt).hex()
+    player_profiles[profile_key] = profile
+
+
+def create_player_password(name):
+    while True:
+        password = ask_for_password(
+            "Create a password using 1 to 6 digits:"
+        )
+        if password is None:
+            return False
+        if not is_valid_password(password):
+            show_notification("Password must contain 1 to 6 digits.", "orange")
+            continue
+
+        confirmation = ask_for_password("Enter the password again:")
+        if confirmation is None:
+            return False
+        if confirmation != password:
+            show_notification("Passwords do not match.", "orange")
+            continue
+
+        set_player_password(name, password)
+        return True
+
+
+def authenticate_player(name, profile):
+    for _ in range(5):
+        password = ask_for_password("Enter your password:")
+        if password is None:
+            return False
+        if not is_valid_password(password):
+            show_notification("Password must contain 1 to 6 digits.", "orange")
+            continue
+        if password_matches(password, profile):
+            return True
+        show_notification("Incorrect password.", "orange")
+    return False
+
+
+def award_coins(amount):
+    global coins
+
+    if amount <= 0:
+        return
+
+    if coin_multiplier_active:
+        amount *= 2
+
+    coins += amount
+    save_player_profile()
+
 
 ship_speed = 8
 moving_left = False
@@ -234,16 +554,19 @@ boss = None
 boss_hits_remaining = 0
 boss_hits_total = 20
 boss_special_damage = 50
+boss_movement_speed = 3.0
 boss_phase_three_minions = 20
 bullets = []
 enemy_bullets = []
 boss_bullets = []
 bullet_pool = []
 bonus_ships = []
+bonus_pool = []
 transient_text = []
+transient_text_pool = []
 visual_particles = []
 visual_particle_pool = []
-max_visual_particles = 80
+max_visual_particles = 48
 game_frame_count = 0
 
 # =========================
@@ -318,13 +641,1309 @@ info = turtle.Turtle()
 info.hideturtle()
 info.color("white")
 info.penup()
-info.goto(0, 280)
+
+controls_ui = turtle.Turtle()
+controls_ui.hideturtle()
+controls_ui.color("lightblue")
+controls_ui.penup()
+
+
+meters_ui = turtle.Turtle()
+meters_ui.hideturtle()
+meters_ui.speed(0)
+meters_ui.penup()
+
+coins_ui = turtle.Turtle()
+coins_ui.hideturtle()
+coins_ui.speed(0)
+coins_ui.penup()
+
+game_shop_ui = turtle.Turtle()
+game_shop_ui.hideturtle()
+game_shop_ui.speed(0)
+game_shop_ui.penup()
+
+lobby_shop_ui = turtle.Turtle()
+lobby_shop_ui.hideturtle()
+lobby_shop_ui.speed(0)
+lobby_shop_ui.penup()
+
+
+def coin_badge_bounds():
+    right_edge = view_bounds[2] if view_bounds else 500
+    top_edge = view_bounds[3] if view_bounds else 350
+    text = f"COINS x2: {coins}" if coin_multiplier_active else f"COINS: {coins}"
+    width = max(174, 106 + len(text) * 10)
+    height = 42
+    right = right_edge - 12
+    if globals().get("lobby_shop_visible", False):
+        right -= 140
+    top = top_edge - 12
+    left = right - width
+    bottom = top - height
+    return left, bottom, right, top
+
+
+def draw_coin_badge():
+    coins_ui.clear()
+    left, bottom, right, top = coin_badge_bounds()
+    width = right - left
+    height = top - bottom
+    text = f"COINS x2: {coins}" if coin_multiplier_active else f"COINS: {coins}"
+
+    coins_ui.pensize(2)
+    coins_ui.color("#914500", "#f28c28")
+    coins_ui.goto(left, bottom)
+    coins_ui.pendown()
+    coins_ui.begin_fill()
+    for _ in range(2):
+        coins_ui.forward(width)
+        coins_ui.left(90)
+        coins_ui.forward(height)
+        coins_ui.left(90)
+    coins_ui.end_fill()
+    coins_ui.penup()
+
+    coins_ui.color("#FDFCFB")
+    coins_ui.goto(left + width / 2, bottom + 12)
+    coins_ui.write(text, align="center", font=("Arial", 14, "bold"))
+
+
+def draw_horizontal_meter(label, value, maximum, fill_color, row_y, value_text=None):
+    left = -498
+    width = 188
+    scale = width / 170
+    bottom = row_y - 20 * scale
+    height = 12 * scale
+    border = 3 * scale
+    ratio = max(0, min(1, value / maximum)) if maximum else 0
+
+    meters_ui.color("white")
+    meters_ui.goto(left + 5, row_y)
+    meters_ui.write(label, align="left", font=("Arial", 10, "bold"))
+    if value_text:
+        meters_ui.goto(left + width, row_y)
+        meters_ui.write(value_text, align="right", font=("Arial", 10, "bold"))
+
+    meters_ui.color("#9ab8ed", "#101b2c")
+    meters_ui.goto(left, bottom)
+    meters_ui.pendown()
+    meters_ui.begin_fill()
+    for _ in range(2):
+        meters_ui.forward(width)
+        meters_ui.left(90)
+        meters_ui.forward(height)
+        meters_ui.left(90)
+    meters_ui.end_fill()
+    meters_ui.penup()
+
+    fill_width = (width - border * 2) * ratio
+    if fill_width:
+        meters_ui.color(fill_color)
+        meters_ui.goto(left + border, bottom + border)
+        meters_ui.pendown()
+        meters_ui.begin_fill()
+        for _ in range(2):
+            meters_ui.forward(fill_width)
+            meters_ui.left(90)
+            meters_ui.forward(height - border * 2)
+            meters_ui.left(90)
+        meters_ui.end_fill()
+        meters_ui.penup()
+
+
+def update_meters():
+    meters_ui.clear()
+    draw_horizontal_meter("AMMO", ammo, ammo_meter_max, "yellow", 230, str(ammo))
+    health_color = "lime" if hp > hp_meter_max / 2 else "orange" if hp > hp_meter_max / 4 else "red"
+    draw_horizontal_meter("HP", hp, hp_meter_max, health_color, 184, str(hp))
+    if boss is None:
+        draw_horizontal_meter(
+            "KILLS",
+            enemy_kills,
+            kills_required_for_level(level),
+            "cyan",
+            138,
+            f"{enemy_kills}/{kills_required_for_level(level)}",
+        )
+    else:
+        draw_horizontal_meter(
+            "BOSS",
+            boss_hits_remaining,
+            boss_hits_total,
+            "orangered",
+            138,
+            f"{boss_hits_remaining}/{boss_hits_total}",
+        )
+    draw_horizontal_meter(
+        "POWER (K)",
+        int(power_shots > 0),
+        1,
+        "#258bff",
+        92,
+        str(power_shots) if power_shots > 0 else "",
+    )
+    draw_horizontal_meter(
+        "SHIELD (J)",
+        int(shield_charges > 0),
+        1,
+        "#258bff",
+        46,
+        str(shield_charges) if shield_charges > 0 else "",
+    )
+    draw_horizontal_meter(
+        "TRIPLE (H)",
+        int(triple_charges > 0),
+        1,
+        "#258bff",
+        0,
+        str(triple_charges) if triple_charges > 0 else "",
+    )
+
 
 def update_info():
     info.clear()
     info.hideturtle()
-    info.write(f"HP: {hp}   SCORE: {score}   LEVEL: {level}",
-        align="center", font=("Times New Roman (Headings)", 18, "bold"))
+    info.color("white")
+    info.goto(330, -300)
+    info.write(
+        f"PLAYER: {current_player_name or 'PLAYER'}",
+        align="left",
+        font=("Arial", 12, "bold"),
+    )
+    info.goto(330, 250)
+    info.write("SHIP STATUS", align="left", font=("Arial", 14, "bold"))
+
+    stats = (
+        ("SCORE", score),
+        ("LEVEL", level),
+        ("TOTAL KILLS", total_kills),
+    )
+    for index, (label, value) in enumerate(stats):
+        info.goto(330, 220 - index * 20)
+        info.write(f"{label}: {value}", align="left", font=("Arial", 11, "bold"))
+    draw_coin_badge()
+    update_meters()
+    draw_game_shop()
+
+
+def draw_game_shop():
+    game_shop_ui.clear()
+    if not game_started:
+        return
+
+    left = 325
+    right = 495
+    game_shop_ui.color("#86c5ff", "#14253c")
+    game_shop_ui.goto(left, 165)
+    game_shop_ui.pendown()
+    game_shop_ui.begin_fill()
+    for _ in range(2):
+        game_shop_ui.forward(right - left)
+        game_shop_ui.right(90)
+        game_shop_ui.forward(230)
+        game_shop_ui.right(90)
+    game_shop_ui.end_fill()
+    game_shop_ui.penup()
+
+    game_shop_ui.color("white")
+    game_shop_ui.goto((left + right) / 2, 145)
+    game_shop_ui.write(
+        "IN-GAME SHOP",
+        align="center",
+        font=("Arial", 12, "bold")
+    )
+
+    if level < 5:
+        game_shop_ui.goto((left + right) / 2, 130)
+        game_shop_ui.write(
+            f"UNLOCKS AT LEVEL 5",
+            align="center",
+            font=("Arial", 11, "bold")
+        )
+        return
+
+    for _, label, cost, top, item_bottom in GAME_SHOP_ITEMS:
+        game_shop_ui.color("#9ac8ff", "#203e60")
+        game_shop_ui.goto(left + 8, top)
+        game_shop_ui.pendown()
+        game_shop_ui.begin_fill()
+        game_shop_ui.goto(right - 8, top)
+        game_shop_ui.goto(right - 8, item_bottom)
+        game_shop_ui.goto(left + 8, item_bottom)
+        game_shop_ui.goto(left + 8, top)
+        game_shop_ui.end_fill()
+        game_shop_ui.penup()
+        game_shop_ui.color("white")
+        game_shop_ui.goto((left + right) / 2, top - 15)
+        game_shop_ui.write(
+            label,
+            align="center",
+            font=("Arial", 14, "bold")
+        )
+        game_shop_ui.goto((left + right) / 2, item_bottom + 7)
+        game_shop_ui.write(
+            f"{cost} COINS",
+            align="center",
+            font=("Arial", 14, "normal")
+        )
+
+
+def purchase_game_shop_item(item):
+    global coins, power_shots, shield_charges, triple_charges
+
+    if not game_started or game_over or revive_offer_active:
+        return
+    if level < 20:
+        show_notification("SHOP UNLOCKS AT LEVEL 20!", "orange")
+        return
+
+    selected_item = next(
+        (shop_item for shop_item in GAME_SHOP_ITEMS if shop_item[0] == item),
+        None
+    )
+    if selected_item is None:
+        return
+
+    _, label, cost, _, _ = selected_item
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    if item == "power_shot":
+        power_shots += 1
+    elif item == "shield":
+        shield_charges += 1
+    else:
+        triple_charges += 1
+
+    save_player_profile()
+    update_info()
+    show_notification(f"{label} PURCHASED!", "cyan")
+
+
+def handle_game_shop_click(x, y):
+    if not (325 <= x <= 495 and -65 <= y <= 165):
+        return False
+
+    if level >= 20:
+        for item, _, _, top, bottom in GAME_SHOP_ITEMS:
+            if bottom <= y <= top:
+                purchase_game_shop_item(item)
+                return True
+
+    if level < 20:
+        show_notification("SHOP UNLOCKS AT LEVEL 20!", "orange")
+    return True
+
+
+def lobby_shop_content_bounds():
+    screen_left, screen_right, screen_bottom = lobby_shop_navigation_bounds()
+    _, coin_bottom, _, _ = coin_badge_bounds()
+    return (
+        screen_left + 12,
+        screen_right - 12,
+        coin_bottom - 12,
+        screen_bottom + 54
+    )
+
+
+def lobby_shop_purchase_regions(
+    content_left, content_right, content_top, content_bottom
+):
+    row_margin = 24
+    row_gap = 18
+    row_count = len(LOBBY_SHOP_PURCHASE_ITEMS)
+    rows_top = content_top - row_margin
+    rows_bottom = content_bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * (row_count - 1)
+    ) / row_count
+    row_left = content_left + row_margin
+    row_right = content_right - row_margin
+    button_width = min(180, (row_right - row_left) * 0.36)
+    button_height = min(52, row_height - 20)
+    if row_height <= 0 or button_height <= 0:
+        return ()
+
+    button_right = row_right - 14
+    button_left = button_right - button_width
+    regions = []
+    for row_index in range(row_count):
+        row_top = rows_top - row_index * (row_height + row_gap)
+        row_bottom = row_top - row_height
+        row_center = (row_top + row_bottom) / 2
+        regions.append((
+            row_left,
+            row_bottom,
+            row_right,
+            row_top,
+            button_left,
+            row_center - button_height / 2,
+            button_right,
+            row_center + button_height / 2
+        ))
+    return tuple(regions)
+
+
+def draw_lobby_shop_purchase_items(
+    content_left, content_right, content_top, content_bottom
+):
+    regions = lobby_shop_purchase_regions(
+        content_left,
+        content_right,
+        content_top,
+        content_bottom
+    )
+    for (item, label, cost), region in zip(LOBBY_SHOP_PURCHASE_ITEMS, regions):
+        row_left, row_bottom, row_right, row_top = region[:4]
+        button_left, button_bottom, button_right, button_top = region[4:]
+        row_center = (row_top + row_bottom) / 2
+        quantity = {
+            "power_shot": next_run_power_shots,
+            "shield": next_run_shield_charges,
+            "triple": next_run_triple_charges
+        }[item]
+
+        lobby_shop_ui.pensize(2)
+        lobby_shop_ui.color("#914500", "#f28c28")
+        lobby_shop_ui.goto(row_left, row_bottom)
+        lobby_shop_ui.pendown()
+        lobby_shop_ui.begin_fill()
+        lobby_shop_ui.goto(row_right, row_bottom)
+        lobby_shop_ui.goto(row_right, row_top)
+        lobby_shop_ui.goto(row_left, row_top)
+        lobby_shop_ui.goto(row_left, row_bottom)
+        lobby_shop_ui.end_fill()
+        lobby_shop_ui.penup()
+
+        lobby_shop_ui.color("white")
+        lobby_shop_ui.goto(row_left + 18, row_center - 10)
+        lobby_shop_ui.write(label, align="left", font=("Arial", 24, "bold"))
+
+        lobby_shop_ui.goto(
+            (row_left + button_left) / 2,
+            row_center - 8
+        )
+        lobby_shop_ui.write(
+            f"NEXT GAME: {quantity}",
+            align="center",
+            font=("Arial", 14, "bold")
+        )
+
+        lobby_shop_ui.color("#9b7700", "#ffdf3a")
+        lobby_shop_ui.goto(button_left, button_bottom)
+        lobby_shop_ui.pendown()
+        lobby_shop_ui.begin_fill()
+        lobby_shop_ui.goto(button_right, button_bottom)
+        lobby_shop_ui.goto(button_right, button_top)
+        lobby_shop_ui.goto(button_left, button_top)
+        lobby_shop_ui.goto(button_left, button_bottom)
+        lobby_shop_ui.end_fill()
+        lobby_shop_ui.penup()
+
+        lobby_shop_ui.color("#302600")
+        lobby_shop_ui.goto(
+            (button_left + button_right) / 2,
+            row_center - 7
+        )
+        lobby_shop_ui.write(
+            f"{cost:,} COINS",
+            align="center",
+            font=("Arial", 14, "bold")
+        )
+
+
+def purchase_lobby_shop_item(item):
+    global coins, next_run_power_shots
+    global next_run_shield_charges, next_run_triple_charges
+
+    if current_player_name is None:
+        show_notification("Choose a player before buying.", "orange")
+        return
+
+    selected_item = next(
+        (
+            shop_item for shop_item in LOBBY_SHOP_PURCHASE_ITEMS
+            if shop_item[0] == item
+        ),
+        None
+    )
+    if selected_item is None:
+        return
+
+    _, label, cost = selected_item
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    if item == "power_shot":
+        next_run_power_shots += 1
+    elif item == "shield":
+        next_run_shield_charges += 1
+    else:
+        next_run_triple_charges += 1
+
+    save_player_profile()
+    draw_coin_badge()
+    draw_lobby_shop_carousel()
+    show_notification(f"{label} PURCHASED FOR NEXT GAME!", "cyan")
+
+
+def activate_next_run_shop_items():
+    global power_shots, shield_charges, triple_charges
+    global next_run_power_shots, next_run_shield_charges, next_run_triple_charges
+
+    power_shots = next_run_power_shots
+    shield_charges = next_run_shield_charges
+    triple_charges = next_run_triple_charges
+    has_next_run_items = any((
+        next_run_power_shots,
+        next_run_shield_charges,
+        next_run_triple_charges
+    ))
+    next_run_power_shots = 0
+    next_run_shield_charges = 0
+    next_run_triple_charges = 0
+    if has_next_run_items:
+        save_player_profile()
+
+
+def draw_lobby_shop_placeholders(
+    left_edge, right_edge, top, bottom, parts_per_row, rows=3, column_gap=0,
+    row_labels=None, cell_labels=None
+):
+    if rows <= 0 or parts_per_row <= 0 or column_gap < 0:
+        return
+
+    row_gap = 18
+    header_height = 22 if row_labels else 0
+    row_margin = 24
+    rows_top = top - row_margin
+    rows_bottom = bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * (rows - 1) - header_height * rows
+    ) / rows
+    cells_left = left_edge + row_margin
+    cells_right = right_edge - row_margin
+    cell_width = (
+        cells_right - cells_left - column_gap * (parts_per_row - 1)
+    ) / parts_per_row
+
+    if row_height <= 0 or cell_width <= 0:
+        return
+
+    lobby_shop_ui.pensize(2)
+    for row_index in range(rows):
+        group_top = rows_top - row_index * (
+            row_height + row_gap + header_height
+        )
+        row_top = group_top - header_height
+        row_bottom = row_top - row_height
+        if column_gap:
+            cell_edges = [
+                (
+                    cells_left + segment * (cell_width + column_gap),
+                    cells_left + segment * (cell_width + column_gap) + cell_width
+                )
+                for segment in range(parts_per_row)
+            ]
+        else:
+            cell_edges = [(cells_left, cells_right)]
+
+        for cell_left, cell_right in cell_edges:
+            lobby_shop_ui.color("#7E3D00", "#f28c28")
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.pendown()
+            lobby_shop_ui.begin_fill()
+            lobby_shop_ui.goto(cell_right, row_bottom)
+            lobby_shop_ui.goto(cell_right, row_top)
+            lobby_shop_ui.goto(cell_left, row_top)
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.end_fill()
+            lobby_shop_ui.penup()
+
+        if cell_labels:
+            lobby_shop_ui.color("white")
+            for segment, (cell_left, cell_right) in enumerate(cell_edges):
+                label_index = row_index * parts_per_row + segment
+                lobby_shop_ui.goto(
+                    (cell_left + cell_right) / 2,
+                    row_top - 18
+                )
+                lobby_shop_ui.write(
+                    cell_labels[label_index],
+                    align="center",
+                    font=("Arial", 12, "bold")
+                )
+
+        if not column_gap:
+            lobby_shop_ui.color("#914500")
+            for segment in range(1, parts_per_row):
+                divider_x = cells_left + cell_width * segment
+                lobby_shop_ui.goto(divider_x, row_bottom)
+                lobby_shop_ui.pendown()
+                lobby_shop_ui.goto(divider_x, row_top)
+                lobby_shop_ui.penup()
+
+            if parts_per_row > 1:
+                lobby_shop_ui.color("white")
+                for segment in range(parts_per_row):
+                    upgrade_number = segment + 1
+                    label_x = cells_left + cell_width * (segment + 0.5)
+                    lobby_shop_ui.goto(label_x, row_top - 18)
+                    lobby_shop_ui.write(
+                        f"Upgrade {upgrade_number}",
+                        align="right",
+                        font=("Arial", 12, "bold")
+                    )
+
+        if row_labels:
+            lobby_shop_ui.color("white")
+            lobby_shop_ui.goto(
+                (cells_left + cells_right) / 2,
+                group_top - header_height / 2
+            )
+            lobby_shop_ui.write(
+                row_labels[row_index],
+                align="center",
+                font=("Arial", 12, "bold")
+            )
+
+
+def bonus_ammo_upgrade_regions(
+    content_left, content_right, content_top, content_bottom
+):
+    row_gap = 18
+    header_height = 22
+    row_margin = 24
+    rows_top = content_top - row_margin
+    rows_bottom = content_bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * 2 - header_height * 3
+    ) / 3
+    if row_height <= 0:
+        return ()
+
+    cells_left = content_left + row_margin
+    cells_right = content_right - row_margin
+    cell_width = (cells_right - cells_left) / 3
+    regions = []
+    for row_index in range(3):
+        group_top = rows_top - row_index * (row_height + row_gap + header_height)
+        row_top = group_top - header_height
+        row_bottom = row_top - row_height
+        for tier in range(3):
+            cell_left = cells_left + tier * cell_width
+            cell_right = cell_left + cell_width
+            button_width = min(150, (cell_right - cell_left) - 28)
+            button_height = min(44, (row_top - row_bottom) * 0.28)
+            button_left = (cell_left + cell_right - button_width) / 2
+            button_right = button_left + button_width
+            button_bottom = row_bottom + 16
+            button_top = button_bottom + button_height
+            regions.append((
+                row_index,
+                tier,
+                cell_left,
+                row_bottom,
+                cell_right,
+                row_top,
+                button_left,
+                button_bottom,
+                button_right,
+                button_top
+            ))
+    return tuple(regions)
+
+
+def draw_bonus_ammo_upgrades(
+    content_left, content_right, content_top, content_bottom
+):
+    row_gap = 18
+    header_height = 22
+    row_margin = 24
+    rows_top = content_top - row_margin
+    rows_bottom = content_bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * 2 - header_height * 3
+    ) / 3
+    if row_height <= 0:
+        return
+
+    cells_left = content_left + row_margin
+    cells_right = content_right - row_margin
+    cell_width = (cells_right - cells_left) / 3
+    row_labels = (
+        "Ammo Spaceship Upgrade",
+        "HP Spaceship Upgrade",
+        "Score Spaceship Upgrade"
+    )
+    tier_labels = (
+        (
+            "+40 AMMO",
+            "+50 AMMO",
+            "+60 AMMO  +100 HP"
+        ),
+        (
+            "+230 HP",
+            "+260 HP",
+            "+280 HP  +200 SCORE"
+        ),
+        (
+            "+400 SCORE",
+            "+525 SCORE",
+            "+650 SCORE  +40 AMMO"
+        )
+    )
+
+    for row_index, row_label in enumerate(row_labels):
+        group_top = rows_top - row_index * (row_height + row_gap + header_height)
+        row_top = group_top - header_height
+        row_bottom = row_top - row_height
+
+        lobby_shop_ui.color("white")
+        lobby_shop_ui.goto((cells_left + cells_right) / 2, group_top - 9)
+        lobby_shop_ui.write(row_label, align="center", font=("Arial", 12, "bold"))
+
+        for tier in range(3):
+            cell_left = cells_left + tier * cell_width
+            cell_right = cell_left + cell_width
+            upgrade_levels = (
+                bonus_ammo_upgrade_level,
+                bonus_hp_upgrade_level,
+                bonus_score_upgrade_level
+            )
+            upgrade_level = upgrade_levels[row_index]
+            if tier < upgrade_level:
+                fill_color = "#128a3a"
+                state_text = "OWNED"
+            elif tier == upgrade_level:
+                fill_color = "orange"
+                state_text = "AVAILABLE"
+            else:
+                fill_color = "#777773"
+                state_text = "LOCKED"
+
+            lobby_shop_ui.pensize(2)
+            lobby_shop_ui.color("#914500", fill_color)
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.pendown()
+            lobby_shop_ui.begin_fill()
+            lobby_shop_ui.goto(cell_right, row_bottom)
+            lobby_shop_ui.goto(cell_right, row_top)
+            lobby_shop_ui.goto(cell_left, row_top)
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.end_fill()
+            lobby_shop_ui.penup()
+
+            lobby_shop_ui.color("white")
+            lobby_shop_ui.goto((cell_left + cell_right) / 2, row_top - 18)
+            lobby_shop_ui.write(
+                f"Upgrade {tier + 1}",
+                align="center",
+                font=("Arial", 11, "bold")
+            )
+
+            lobby_shop_ui.color("white")
+            lobby_shop_ui.goto(
+                (cell_left + cell_right) / 2,
+                (row_top + row_bottom) / 2 + 14
+            )
+            lobby_shop_ui.write(
+                tier_labels[row_index][tier],
+                align="center",
+                font=("Arial", 11, "bold")
+            )
+
+            button_width = min(150, (cell_right - cell_left) - 28)
+            button_height = min(44, (row_top - row_bottom) * 0.28)
+            button_left = (cell_left + cell_right - button_width) / 2
+            button_right = button_left + button_width
+            button_bottom = row_bottom + 16
+            button_top = button_bottom + button_height
+
+            lobby_shop_ui.pensize(1)
+            if tier == upgrade_level:
+                lobby_shop_ui.color("#9b7700", "#ffdf3a")
+            elif tier < upgrade_level:
+                lobby_shop_ui.color("#128a3a", "#128a3a")
+            else:
+                lobby_shop_ui.color("#777773", "#777773")
+            lobby_shop_ui.goto(button_left, button_bottom)
+            lobby_shop_ui.pendown()
+            lobby_shop_ui.begin_fill()
+            lobby_shop_ui.goto(button_right, button_bottom)
+            lobby_shop_ui.goto(button_right, button_top)
+            lobby_shop_ui.goto(button_left, button_top)
+            lobby_shop_ui.goto(button_left, button_bottom)
+            lobby_shop_ui.end_fill()
+            lobby_shop_ui.penup()
+
+            lobby_shop_ui.color("white" if tier == upgrade_level else ("white"))
+            lobby_shop_ui.goto(
+                (button_left + button_right) / 2,
+                (button_bottom + button_top) / 2 - 7
+            )
+            button_text = (
+                f"{BONUS_UPGRADE_COSTS[tier]:,} COINS"
+                if tier == upgrade_level
+                else "OWNED" if tier < upgrade_level
+                else "LOCKED"
+            )
+            lobby_shop_ui.write(
+                button_text,
+                align="center",
+                font=("Arial", 10, "bold")
+            )
+
+
+def purchase_bonus_ammo_upgrade(tier):
+    global coins, bonus_ammo_upgrade_level
+
+    if current_player_name is None:
+        show_notification("Choose a player before buying.", "orange")
+        return
+    if bonus_ammo_upgrade_level >= 3:
+        show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        return
+    if tier != bonus_ammo_upgrade_level:
+        if tier < bonus_ammo_upgrade_level:
+            show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        else:
+            show_notification("BUY PREVIOUS UPGRADES FIRST!", "orange")
+        return
+
+    cost = BONUS_UPGRADE_COSTS[tier]
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    bonus_ammo_upgrade_level += 1
+    save_player_profile()
+    draw_coin_badge()
+    draw_lobby_shop_carousel()
+    show_notification("AMMO SPACESHIP UPGRADE PURCHASED!", "cyan")
+
+
+def purchase_bonus_upgrade(row_index, tier):
+    global coins, bonus_ammo_upgrade_level
+    global bonus_hp_upgrade_level, bonus_score_upgrade_level
+
+    if current_player_name is None:
+        show_notification("Choose a player before buying.", "orange")
+        return
+
+    upgrade_levels = (
+        bonus_ammo_upgrade_level,
+        bonus_hp_upgrade_level,
+        bonus_score_upgrade_level
+    )
+    upgrade_level = upgrade_levels[row_index]
+    if upgrade_level >= 3:
+        show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        return
+    if tier != upgrade_level:
+        if tier < upgrade_level:
+            show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        else:
+            show_notification("BUY PREVIOUS UPGRADES FIRST!", "orange")
+        return
+
+    cost = BONUS_UPGRADE_COSTS[tier]
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    if row_index == 0:
+        bonus_ammo_upgrade_level += 1
+        name = "AMMO"
+    elif row_index == 1:
+        bonus_hp_upgrade_level += 1
+        name = "HP"
+    else:
+        bonus_score_upgrade_level += 1
+        name = "SCORE"
+
+    save_player_profile()
+    draw_coin_badge()
+    draw_lobby_shop_carousel()
+    show_notification(f"{name} SPACESHIP UPGRADE PURCHASED!", "cyan")
+
+
+def power_shot_upgrade_regions(
+    content_left, content_right, content_top, content_bottom
+):
+    row_gap = 18
+    header_height = 22
+    row_margin = 24
+    rows_top = content_top - row_margin
+    rows_bottom = content_bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * 2 - header_height * 3
+    ) / 3
+    if row_height <= 0:
+        return ()
+
+    cells_left = content_left + row_margin
+    cells_right = content_right - row_margin
+    cell_width = (cells_right - cells_left) / 3
+    regions = []
+    for row_index in (0, 1):
+        group_top = rows_top - row_index * (row_height + row_gap + header_height)
+        row_top = group_top - header_height
+        row_bottom = row_top - row_height
+        for tier in range(3):
+            cell_left = cells_left + tier * cell_width
+            cell_right = cell_left + cell_width
+            button_width = min(150, cell_width - 28)
+            button_height = min(44, row_height * 0.28)
+            button_left = (cell_left + cell_right - button_width) / 2
+            button_right = button_left + button_width
+            button_bottom = row_bottom + 16
+            button_top = button_bottom + button_height
+            regions.append((
+                row_index,
+                tier,
+                button_left,
+                button_bottom,
+                button_right,
+                button_top
+            ))
+    return tuple(regions)
+
+
+def draw_power_shot_upgrades(
+    content_left, content_right, content_top, content_bottom
+):
+    row_gap = 18
+    header_height = 22
+    row_margin = 24
+    rows_top = content_top - row_margin
+    rows_bottom = content_bottom + row_margin
+    row_height = (
+        rows_top - rows_bottom - row_gap * 2 - header_height * 3
+    ) / 3
+    if row_height <= 0:
+        return
+
+    cells_left = content_left + row_margin
+    cells_right = content_right - row_margin
+    cell_width = (cells_right - cells_left) / 3
+    row_labels = (
+        "Power Shot Upgrade",
+        "Shield Upgrade",
+        "Triangle Score Upgrade"
+    )
+    power_labels = (
+        "EXTRA SHOT AFTER 2 SEC",
+        "EXTRA SHOT AFTER 3 SEC",
+        "SHIELD +5 SEC AFTER SHOTS"
+    )
+    shield_labels = (
+        "+5 SEC SHIELD",
+        "ENEMIES CROSSING = NO DAMAGE",
+        "+7 SEC SHIELD  +300 SCORE"
+    )
+
+    for row_index, row_label in enumerate(row_labels):
+        group_top = rows_top - row_index * (row_height + row_gap + header_height)
+        row_top = group_top - header_height
+        row_bottom = row_top - row_height
+
+        lobby_shop_ui.color("white")
+        lobby_shop_ui.goto((cells_left + cells_right) / 2, group_top - 9)
+        lobby_shop_ui.write(row_label, align="center", font=("Arial", 12, "bold"))
+
+        for tier in range(3):
+            cell_left = cells_left + tier * cell_width
+            cell_right = cell_left + cell_width
+
+            if row_index == 0:
+                if tier < power_shot_upgrade_level:
+                    fill_color = "#128a3a"
+                    button_text = "OWNED"
+                elif tier == power_shot_upgrade_level:
+                    fill_color = "orange"
+                    button_text = f"{POWER_SHOT_UPGRADE_COSTS[tier]:,} COINS"
+                else:
+                    fill_color = "#777773"
+                    button_text = "LOCKED"
+            elif row_index == 1:
+                if tier < shield_upgrade_level:
+                    fill_color = "#128a3a"
+                    button_text = "OWNED"
+                elif tier == shield_upgrade_level:
+                    fill_color = "orange"
+                    button_text = f"{SHIELD_UPGRADE_COSTS[tier]:,} COINS"
+                else:
+                    fill_color = "#777773"
+                    button_text = "LOCKED"
+            else:
+                fill_color = "#7E3D00"
+                button_text = ""
+
+            lobby_shop_ui.pensize(2)
+            lobby_shop_ui.color("#914500", fill_color)
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.pendown()
+            lobby_shop_ui.begin_fill()
+            lobby_shop_ui.goto(cell_right, row_bottom)
+            lobby_shop_ui.goto(cell_right, row_top)
+            lobby_shop_ui.goto(cell_left, row_top)
+            lobby_shop_ui.goto(cell_left, row_bottom)
+            lobby_shop_ui.end_fill()
+            lobby_shop_ui.penup()
+
+            lobby_shop_ui.color("white")
+            lobby_shop_ui.goto((cell_left + cell_right) / 2, row_top - 18)
+            lobby_shop_ui.write(
+                f"Upgrade {tier + 1}",
+                align="center",
+                font=("Arial", 11, "bold")
+            )
+
+            if row_index == 0:
+                lobby_shop_ui.goto(
+                    (cell_left + cell_right) / 2,
+                    (row_top + row_bottom) / 2 + 14
+                )
+                lobby_shop_ui.write(
+                    power_labels[tier],
+                    align="center",
+                    font=("Arial", 10, "bold")
+                )
+            elif row_index == 1:
+                lobby_shop_ui.goto(
+                    (cell_left + cell_right) / 2,
+                    (row_top + row_bottom) / 2 + 14
+                )
+                lobby_shop_ui.write(
+                    shield_labels[tier],
+                    align="center",
+                    font=("Arial", 9, "bold")
+                )
+
+            if row_index in (0, 1):
+                button_width = min(150, cell_width - 28)
+                button_height = min(44, row_height * 0.28)
+                button_left = (cell_left + cell_right - button_width) / 2
+                button_right = button_left + button_width
+                button_bottom = row_bottom + 16
+                button_top = button_bottom + button_height
+
+                upgrade_level = (
+                    power_shot_upgrade_level
+                    if row_index == 0 else shield_upgrade_level
+                )
+                if tier == upgrade_level:
+                    lobby_shop_ui.color("#9b7700", "#ffdf3a")
+                elif tier < upgrade_level:
+                    lobby_shop_ui.color("#128a3a", "#128a3a")
+                else:
+                    lobby_shop_ui.color("#777773", "#777773")
+                lobby_shop_ui.goto(button_left, button_bottom)
+                lobby_shop_ui.pendown()
+                lobby_shop_ui.begin_fill()
+                lobby_shop_ui.goto(button_right, button_bottom)
+                lobby_shop_ui.goto(button_right, button_top)
+                lobby_shop_ui.goto(button_left, button_top)
+                lobby_shop_ui.goto(button_left, button_bottom)
+                lobby_shop_ui.end_fill()
+                lobby_shop_ui.penup()
+
+                lobby_shop_ui.color("white")
+                lobby_shop_ui.goto(
+                    (button_left + button_right) / 2,
+                    (button_bottom + button_top) / 2 - 7
+                )
+                lobby_shop_ui.write(
+                    button_text,
+                    align="center",
+                    font=("Arial", 10, "bold")
+                )
+
+
+def purchase_power_shot_upgrade(tier):
+    global coins, power_shot_upgrade_level
+
+    if current_player_name is None:
+        show_notification("Choose a player before buying.", "orange")
+        return
+    if power_shot_upgrade_level >= 3:
+        show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        return
+    if tier != power_shot_upgrade_level:
+        if tier < power_shot_upgrade_level:
+            show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        else:
+            show_notification("BUY PREVIOUS UPGRADES FIRST!", "orange")
+        return
+    cost = POWER_SHOT_UPGRADE_COSTS[tier]
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    power_shot_upgrade_level += 1
+    save_player_profile()
+    draw_coin_badge()
+    draw_lobby_shop_carousel()
+    show_notification("POWER SHOT UPGRADE PURCHASED!", "cyan")
+
+
+def purchase_shield_upgrade(tier):
+    global coins, shield_upgrade_level
+
+    if current_player_name is None:
+        show_notification("Choose a player before buying.", "orange")
+        return
+    if shield_upgrade_level >= 3:
+        show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        return
+    if tier != shield_upgrade_level:
+        if tier < shield_upgrade_level:
+            show_notification("UPGRADE ALREADY OWNED!", "cyan")
+        else:
+            show_notification("BUY PREVIOUS UPGRADES FIRST!", "orange")
+        return
+
+    cost = SHIELD_UPGRADE_COSTS[tier]
+    if coins < cost:
+        show_notification("NOT ENOUGH COINS!", "red")
+        return
+
+    coins -= cost
+    shield_upgrade_level += 1
+    save_player_profile()
+    draw_coin_badge()
+    draw_lobby_shop_carousel()
+    show_notification("SHIELD UPGRADE PURCHASED!", "cyan")
+
+
+def draw_lobby_shop_carousel():
+    lobby_shop_ui.clear()
+    screen_left, screen_right, screen_bottom = lobby_shop_navigation_bounds()
+    coin_left, coin_bottom, _, coin_top = coin_badge_bounds()
+
+    content_left, content_right, content_top, content_bottom = (
+        lobby_shop_content_bounds()
+    )
+    lobby_shop_ui.color("#86c5ff", "#14253c")
+    if content_top > content_bottom:
+        lobby_shop_ui.goto(content_left, content_top)
+        lobby_shop_ui.pendown()
+        lobby_shop_ui.begin_fill()
+        for _ in range(2):
+            lobby_shop_ui.forward(content_right - content_left)
+            lobby_shop_ui.right(90)
+            lobby_shop_ui.forward(content_top - content_bottom)
+            lobby_shop_ui.right(90)
+        lobby_shop_ui.end_fill()
+        lobby_shop_ui.penup()
+
+    header_left = screen_left + 12
+    header_right = coin_left - 8
+    lobby_shop_ui.color("#86c5ff", "#14253c")
+    lobby_shop_ui.goto(header_left, coin_top)
+    lobby_shop_ui.pendown()
+    lobby_shop_ui.begin_fill()
+    lobby_shop_ui.goto(header_right, coin_top)
+    lobby_shop_ui.goto(header_right, coin_bottom)
+    lobby_shop_ui.goto(header_left, coin_bottom)
+    lobby_shop_ui.goto(header_left, coin_top)
+    lobby_shop_ui.end_fill()
+    lobby_shop_ui.penup()
+
+    lobby_shop_ui.color("white")
+    title_left = screen_left + 20
+    title_right = coin_left - 16
+    lobby_shop_ui.goto((title_left + title_right) / 2, coin_bottom + 12)
+    lobby_shop_ui.write(
+        LOBBY_SHOP_PAGES[lobby_shop_page].replace("\n", " "),
+        align="center",
+        font=("Arial", 16, "bold")
+    )
+
+    lobby_shop_ui.goto(0, 115)
+    lobby_shop_ui.write("", align="center", font=("Arial", 42, "bold"))
+    if lobby_shop_page == 0:
+        draw_lobby_shop_placeholders(
+            content_left,
+            content_right,
+            content_top,
+            content_bottom,
+            5,
+            row_labels=(
+                "Weapon Upgrade",
+                "Damage Upgrade",
+                "Speed and Size Upgrade"
+            )
+        )
+    elif lobby_shop_page == 1:
+        draw_bonus_ammo_upgrades(
+            content_left,
+            content_right,
+            content_top,
+            content_bottom
+        )
+    elif lobby_shop_page == 2:
+        draw_power_shot_upgrades(
+            content_left,
+            content_right,
+            content_top,
+            content_bottom
+        )
+    elif lobby_shop_page == 3:
+        draw_lobby_shop_purchase_items(
+            content_left,
+            content_right,
+            content_top,
+            content_bottom
+        )
+    elif lobby_shop_page == 4:
+        draw_lobby_shop_placeholders(
+            content_left,
+            content_right,
+            content_top,
+            content_bottom,
+            3,
+            rows=2,
+            column_gap=18,
+            cell_labels=(
+                "First Skin",
+                "Second Skin",
+                "Third Skin",
+                "Fourth Skin",
+                "Fifth Skin",
+                "Sixth Skin"
+            )
+        )
+
+    left_edge = screen_left
+    right_edge = screen_right
+    bottom_edge = screen_bottom
+    nav_top = bottom_edge + 42
+    nav_bottom = bottom_edge + 4
+    nav_y = (nav_top + nav_bottom) / 2
+    lobby_shop_ui.color("#45617d", "#0b1422")
+    lobby_shop_ui.goto(left_edge, nav_top)
+    lobby_shop_ui.pendown()
+    lobby_shop_ui.begin_fill()
+    for _ in range(2):
+        lobby_shop_ui.forward(right_edge - left_edge)
+        lobby_shop_ui.right(90)
+        lobby_shop_ui.forward(nav_top - nav_bottom)
+        lobby_shop_ui.right(90)
+    lobby_shop_ui.end_fill()
+    lobby_shop_ui.penup()
+
+    lobby_shop_ui.color("white")
+    lobby_shop_ui.goto(left_edge + 28, nav_y - 6)
+    lobby_shop_ui.write("◀", align="center", font=("Arial", 12, "bold"))
+    lobby_shop_ui.goto(right_edge - 28, nav_y - 6)
+    lobby_shop_ui.write("▶", align="center", font=("Arial", 12, "bold"))
+
+    first_dot = left_edge + 100
+    last_dot = right_edge - 100
+    dot_spacing = (last_dot - first_dot) / 4
+    dot_positions = tuple(first_dot + index * dot_spacing for index in range(5))
+    active_dot = 4 - lobby_shop_page
+    for index, dot_x in enumerate(dot_positions):
+        lobby_shop_ui.goto(dot_x, nav_y)
+        lobby_shop_ui.dot(10, "yellow" if index == active_dot else "white")
+    screen.update()
+
+
+def lobby_shop_navigation_bounds():
+    if view_bounds is None:
+        return -500, 500, -350
+    return view_bounds[0], view_bounds[2], view_bounds[1]
+
+
+def handle_lobby_shop_click(x, y):
+    global lobby_shop_page
+
+    if lobby_shop_page == 2:
+        content_bounds = lobby_shop_content_bounds()
+        for region in power_shot_upgrade_regions(*content_bounds):
+            row_index, tier, button_left, button_bottom, button_right, button_top = region
+            if (
+                button_left <= x <= button_right and
+                button_bottom <= y <= button_top
+            ):
+                if row_index == 0:
+                    purchase_power_shot_upgrade(tier)
+                else:
+                    purchase_shield_upgrade(tier)
+                return True
+
+    if lobby_shop_page == 1:
+        content_bounds = lobby_shop_content_bounds()
+        for region in bonus_ammo_upgrade_regions(*content_bounds):
+            row_index, tier, _, _, _, _, button_left, button_bottom, button_right, button_top = region
+            if (
+                button_left <= x <= button_right and
+                button_bottom <= y <= button_top
+            ):
+                purchase_bonus_upgrade(row_index, tier)
+                return True
+
+    if lobby_shop_page == 3:
+        content_bounds = lobby_shop_content_bounds()
+        for item, region in zip(
+            LOBBY_SHOP_PURCHASE_ITEMS,
+            lobby_shop_purchase_regions(*content_bounds)
+        ):
+            _, _, _, _, button_left, button_bottom, button_right, button_top = (
+                region
+            )
+            if (
+                button_left <= x <= button_right and
+                button_bottom <= y <= button_top
+            ):
+                purchase_lobby_shop_item(item[0])
+                return True
+
+    left_edge, right_edge, bottom_edge = lobby_shop_navigation_bounds()
+    if not (bottom_edge + 2 <= y <= bottom_edge + 44):
+        return False
+
+    if left_edge <= x <= left_edge + 56:
+        lobby_shop_page = (lobby_shop_page + 1) % len(LOBBY_SHOP_PAGES)
+        draw_lobby_shop_carousel()
+        return True
+
+    if right_edge - 56 <= x <= right_edge:
+        lobby_shop_page = (lobby_shop_page - 1) % len(LOBBY_SHOP_PAGES)
+        draw_lobby_shop_carousel()
+        return True
+
+    return bottom_edge + 2 <= y <= bottom_edge + 44
+
+
+def draw_controls():
+    controls_ui.clear()
+    controls_ui.pensize(2)
+    controls_ui.color("#45617d")
+    for divider_x in (-310, 310):
+        controls_ui.penup()
+        controls_ui.goto(divider_x, -330)
+        controls_ui.pendown()
+        controls_ui.goto(divider_x, 330)
+    controls_ui.penup()
+    controls_ui.color("lightblue")
+
+    controls = (
+    )
+    for text, y, size, weight in controls:
+        controls_ui.goto(-480, y)
+        controls_ui.write(text, align="left", font=("Arial", size, weight))
+
 
 update_info()
 notification = turtle.Turtle()
@@ -334,23 +1953,8 @@ notification.penup()
 notification.goto(0, 200)
 info.hideturtle()
 
-boss_health_ui = turtle.Turtle()
-boss_health_ui.hideturtle()
-boss_health_ui.color("red")
-boss_health_ui.penup()
-
-
 def update_boss_health():
-    boss_health_ui.clear()
-    if boss is None:
-        return
-
-    boss_health_ui.goto(0, 235)
-    boss_health_ui.write(
-        f"BOSS PHASE {boss.phase}: {boss_hits_remaining}/{boss_hits_total}",
-        align="center",
-        font=("Arial", 16, "bold")
-    )
+    update_meters()
 
 
 def show_notification(message, color):
@@ -362,53 +1966,99 @@ def show_notification(message, color):
         align="center",
         font=("Arial", 15, "bold")
     )
-def check_level_up():
-    global level, ammo
-    global power_shots, shield_charges, triple_charges
 
-    new_level = score // 1750 + 1
 
-    if new_level <= level:
+def activate_coin_multiplier():
+    global coin_multiplier_active, coin_multiplier_token
+
+    coin_multiplier_active = True
+    coin_multiplier_token += 1
+    activation_token = coin_multiplier_token
+    draw_coin_badge()
+    screen.ontimer(
+        lambda: deactivate_coin_multiplier(activation_token),
+        15000
+    )
+
+
+def deactivate_coin_multiplier(activation_token):
+    global coin_multiplier_active
+
+    if activation_token != coin_multiplier_token:
         return
 
-    old_level = level
+    coin_multiplier_active = False
+    draw_coin_badge()
+
+
+def apply_level_rewards(old_level, new_level):
+    global level, ammo, power_shots, shield_charges, triple_charges
+
     level = new_level
-
-    if old_level // 10 != new_level // 10:
+    level_count = new_level - old_level
+    milestone_count = new_level // 10 - old_level // 10
+    award_coins(level_count + milestone_count * 4)
+    for reached_level in range(old_level + 1, new_level + 1):
+        if reached_level % 7 == 0:
+            create_bonus_ship("coin_multiplier")
+    if old_level // 9 != new_level // 9:
         set_game_background_for_level()
-        start_boss_fight()
 
-    ammo += 20 * (new_level - old_level)
-
-    messages = []
-
-    # Power Shot בכל 3 רמות
-    new_power = new_level // 6 - old_level // 6
-
-    if new_power > 0:
-        power_shots += new_power
-        messages.append("POWER SHOT READY!")
-
-    # מגן ופי 3 בכל 2 רמות
+    ammo = min(max_ammo, ammo + 20 * level_count)
+    new_power = new_level // 5 - old_level // 5
+    power_shots += new_power
     new_gadgets = new_level // 4 - old_level // 4
+    shield_charges += new_gadgets
+    triple_charges += new_gadgets
+    return new_power, new_gadgets
 
-    if new_gadgets > 0:
-        shield_charges += new_gadgets
-        triple_charges += new_gadgets
-        messages.append("SHIELD + TRIPLE READY!")
 
-    if messages:
-        show_notification(" + ".join(messages), "blue")
-    else:
-        show_notification("LEVEL UP!", "white")
+def check_level_up():
+    global level, enemy_kills
+
+    old_level = level
+    messages = []
+    boss_level_reached = False
+
+    while boss is None and enemy_kills >= kills_required_for_level(level):
+        enemy_kills -= kills_required_for_level(level)
+        new_power, new_gadgets = apply_level_rewards(level, level + 1)
+
+        if new_power > 0:
+            messages.append("POWER SHOT READY!")
+        if new_gadgets > 0:
+            messages.append("SHIELD + TRIPLE READY!")
+        if level % 9 == 0:
+            boss_level_reached = True
+            break
+
+    if level > old_level:
+        show_notification(" + ".join(messages) or "LEVEL UP!", "blue" if messages else "white")
+        update_ammo()
+        if boss_level_reached:
+            screen.ontimer(start_boss_fight, 0)
 
     update_info()
-    update_ammo()
+
+
+def award_enemy_kills(count):
+    global enemy_kills
+    enemy_kills += count
+    check_level_up()
+
 
 def show_points(x, y, message, color):
-    text = turtle.Turtle()
+    if transient_text_pool:
+        text = transient_text_pool.pop()
+    else:
+        text = turtle.Turtle()
+        text.hideturtle()
+        text.penup()
+
+    text.generation = getattr(text, "generation", 0) + 1
+    generation = text.generation
+    text.clear()
     text.hideturtle()
-    text.penup()
     text.color(color)
     text.goto(x, y)
     text.write(
@@ -419,10 +2069,13 @@ def show_points(x, y, message, color):
     transient_text.append(text)
 
     def clear_points_text():
+        if text.generation != generation or text not in transient_text:
+            return
+
         text.clear()
         text.hideturtle()
-        if text in transient_text:
-            transient_text.remove(text)
+        transient_text.remove(text)
+        transient_text_pool.append(text)
 
     screen.ontimer(clear_points_text, 800)
 
@@ -460,13 +2113,13 @@ def update_engine_flame(entity):
 def acquire_bullet(shape):
     if bullet_pool:
         bullet = bullet_pool.pop()
-        set_sprite(bullet, shape)
+        set_bullet_shape(bullet, shape)
         bullet.shapesize(1, 1)
         bullet.showturtle()
         return bullet
 
     bullet = turtle.Turtle()
-    set_sprite(bullet, shape)
+    set_bullet_shape(bullet, shape)
     bullet.penup()
     bullet.speed(0)
     return bullet
@@ -479,7 +2132,7 @@ def recycle_bullet(bullet, source_list):
 
 
 def spawn_visual_effect(x, y, effect_type):
-    particle_count = 1 if effect_type == "smoke" else 6
+    particle_count = 1 if effect_type == "smoke" else 4
 
     for _ in range(particle_count):
         if len(visual_particles) >= max_visual_particles:
@@ -517,7 +2170,9 @@ def spawn_visual_effect(x, y, effect_type):
 
 
 def update_visual_effects():
-    for particle in visual_particles[:]:
+    index = 0
+    while index < len(visual_particles):
+        particle = visual_particles[index]
         particle.setx(particle.xcor() + particle.dx)
         particle.sety(particle.ycor() + particle.dy)
         particle.life -= 1
@@ -532,31 +2187,15 @@ def update_visual_effects():
 
         if particle.life <= 0:
             particle.hideturtle()
-            visual_particles.remove(particle)
+            visual_particles.pop(index)
             visual_particle_pool.append(particle)
+        else:
+            index += 1
     
-ammo_ui = turtle.Turtle()
-ammo_ui.hideturtle()
-ammo_ui.speed(0)
-ammo_ui.penup()
-
 def update_ammo():
-    ammo_ui.clear()
-    ammo_ui.goto(-280, 180)
-    ammo_ui.hideturtle()
-    ammo_ui.color("yellow")
+    update_meters()
 
-    ammo_ui.write(
-        f"AMMO (SPACE): {ammo}\n"
-        f"POWER (K): {power_shots}\n"
-        f"SHIELD (J): {shield_charges}\n"
-        f"TRIPLE (H): {triple_charges}",
-        align="left",
-        font=("Arial", 15, "bold")
-    )
 
-update_ammo()
-ammo_ui.hideturtle()
 def ammo_regeneration():
     global ammo
 
@@ -567,10 +2206,10 @@ def ammo_regeneration():
         screen.ontimer(ammo_regeneration, 1000)
         return
 
-    ammo = min(1000, ammo + 2)
+    ammo = min(max_ammo, ammo + 1)
     update_ammo()
 
-    screen.ontimer(ammo_regeneration, 3000)
+    screen.ontimer(ammo_regeneration, 3500)
     
 # =========================
 # תנועת השחקן
@@ -671,7 +2310,7 @@ screen.onkeypress(shoot, ' ')
 # =========================
 
 def create_enemy(x=None, y=340, from_boss=False):
-    if game_over or (not from_boss and (boss is not None or level % 10 == 0)):
+    if game_over or (not from_boss and (boss is not None or level % 9 == 0)):
         return
 
     if x is None:
@@ -706,7 +2345,8 @@ def recycle_enemy(enemy):
 
 
 def start_boss_fight():
-    global boss, boss_hits_remaining, boss_hits_total, boss_special_damage
+    global boss, boss_hits_remaining, boss_hits_total
+    global boss_special_damage, boss_movement_speed
 
     if boss is not None or game_over:
         return
@@ -731,6 +2371,13 @@ def start_boss_fight():
     boss.next_phase_attack_frame = game_frame_count + 1
     boss.phase_waves_fired = 0
     boss.phase_one_shots_fired = 0
+    boss.move_target_x = x
+    boss.move_target_y = y
+    boss.last_horizontal_direction = None
+    boss.last_vertical_direction = None
+    boss.movement_speed = boss_movement_speed / 2
+    boss_movement_speed = min(8.0, boss_movement_speed + 0.5)
+    boss.next_move_frame = game_frame_count + 1
     boss.special_damage = boss_special_damage
     boss_hits_total = (boss_hits_total * 3 + 1) // 2
     boss_hits_remaining = boss_hits_total
@@ -738,6 +2385,62 @@ def start_boss_fight():
 
     update_boss_health()
     show_notification("BOSS FIGHT!", "orangered")
+
+
+def choose_boss_step(position, previous_direction, minimum, maximum, min_step, max_step):
+    direction = random.choice((-1, 1)) if previous_direction is None else -previous_direction
+    distance = random.randint(min_step, max_step)
+    target = max(minimum, min(maximum, position + direction * distance))
+    return target, direction
+
+
+def update_boss_movement():
+    if boss is None:
+        return
+
+    delta_x = boss.move_target_x - boss.xcor()
+    if delta_x:
+        boss.setx(
+            boss.move_target_x
+            if abs(delta_x) <= boss.movement_speed
+            else boss.xcor() + math.copysign(boss.movement_speed, delta_x)
+        )
+
+    delta_y = boss.move_target_y - boss.ycor()
+    if delta_y:
+        boss.sety(
+            boss.move_target_y
+            if abs(delta_y) <= boss.movement_speed
+            else boss.ycor() + math.copysign(boss.movement_speed, delta_y)
+        )
+
+    if (
+        boss.xcor() != boss.move_target_x
+        or boss.ycor() != boss.move_target_y
+        or game_frame_count < boss.next_move_frame
+    ):
+        return
+
+    if random.choice(("horizontal", "vertical")) == "horizontal":
+        boss.move_target_x, boss.last_horizontal_direction = choose_boss_step(
+            boss.xcor(),
+            boss.last_horizontal_direction,
+            -210,
+            210,
+            55,
+            115,
+        )
+    else:
+        boss.move_target_y, boss.last_vertical_direction = choose_boss_step(
+            boss.ycor(),
+            boss.last_vertical_direction,
+            -25,
+            170,
+            45,
+            95,
+        )
+
+    boss.next_move_frame = game_frame_count + random.randint(20, 40)
 
 
 def create_boss_bullet(x, y, dx, dy, ignores_shield=False):
@@ -834,7 +2537,7 @@ def update_boss_attack():
 
 
 def hit_boss():
-    global boss, boss_hits_remaining, score
+    global boss, boss_hits_remaining, score, total_kills
 
     if boss is None:
         return
@@ -850,11 +2553,13 @@ def hit_boss():
     boss.hideturtle()
     boss = None
     boss_hits_remaining = 0
-    boss_health_ui.clear()
     score += 3000
-    show_notification("BOSS DEFEATED! +3000", "yellow")
+    total_kills += 1
+    award_coins(5)
+    apply_level_rewards(level, level + 2)
     check_level_up()
-    update_info()
+    update_ammo()
+    show_notification(f"BOSS DEFEATED! +3000 | LEVEL {level}", "yellow")
     screen.ontimer(enemy_spawner, 1000)
 
 
@@ -877,7 +2582,6 @@ def draw_bonus_star_border(bonus):
         cy + outer_radius * math.cos(0)
     )
     border.pendown()
-    border.hideturtle()
 
     for i in range(1, 11):
         angle = math.radians(i * 36)
@@ -890,74 +2594,137 @@ def draw_bonus_star_border(bonus):
     border.penup()
 
 
-def create_bonus_ship():
+def create_bonus_ship(bonus_type=None):
     if game_over:
         return
 
     if game_paused:
-        screen.ontimer(create_bonus_ship, 1000)
+        screen.ontimer(lambda: create_bonus_ship(bonus_type), 1000)
         return
 
     x = random.randint(-250, 250)
     y = 340
-    engine_flame = create_engine_flame(x, y)
+    if bonus_pool:
+        bonus = bonus_pool.pop()
+        bonus.showturtle()
+        engine_flame = bonus.engine_flame
+        engine_flame.showturtle()
+        engine_flame.animation_frame = -1
+        engine_flame.flame_phase = random.randrange(4)
+    else:
+        engine_flame = create_engine_flame(x, y)
+        bonus = turtle.Turtle()
+        bonus.penup()
+        bonus.engine_flame = engine_flame
+        bonus.star_border = turtle.Turtle()
+        bonus.star_border.hideturtle()
+        bonus.star_border.penup()
+        bonus.star_border.speed(0)
+        bonus.star_border.color("yellow")
+        bonus.star_border.pensize(2)
 
-    bonus = turtle.Turtle()
     bonus.shapesize(0.75, 0.75)
-    bonus.penup()
     bonus.goto(x, y)
     bonus.engine_flame = engine_flame
+    engine_flame.goto(x, y + 18)
 
-    bonus.bonus_type = random.choice(["hp", "ammo", "score"])
+    bonus.bonus_type = (
+        random.choice(["hp", "ammo", "score"])
+        if bonus_type is None else bonus_type
+    )
+    bonus.star_border.color(
+        "#ffb000" if bonus.bonus_type == "coin_multiplier" else "yellow"
+    )
 
     if bonus.bonus_type == "hp":
         set_sprite(bonus, enemy_sprite_paths["cyan"])
     elif bonus.bonus_type == "ammo":
         set_sprite(bonus, enemy_sprite_paths["yellow"])
+    elif bonus.bonus_type == "coin_multiplier":
+        set_sprite(bonus, enemy_sprite_paths["orange"])
     else:
         set_sprite(bonus, enemy_sprite_paths["magenta"])
 
-    bonus.star_border = turtle.Turtle()
-    bonus.star_border.hideturtle()
-    bonus.star_border.penup()
-    bonus.star_border.speed(0)
-    bonus.star_border.color("yellow")
-    bonus.star_border.pensize(2)
-
-    bonus.star_border.goto(bonus.xcor(), bonus.ycor())
     draw_bonus_star_border(bonus)
 
     bonus_ships.append(bonus)
 
-    # הופעה נוספת בעוד 8-15 שניות
-    screen.ontimer(create_bonus_ship, random.randint(8000, 15000))
+    if bonus_type is None:
+        screen.ontimer(create_bonus_ship, random.randint(8000, 15000))
+
+
+def recycle_bonus(bonus):
+    bonus.engine_flame.hideturtle()
+    bonus.hideturtle()
+    bonus.star_border.clear()
+    bonus.star_border.hideturtle()
+    if bonus in bonus_ships:
+        bonus_ships.remove(bonus)
+    bonus_pool.append(bonus)
 
 
 def collect_bonus(bonus):
-    global hp, ammo, score, level
-    global power_shots, shield_charges, triple_charges
+    global hp, ammo, score, total_kills
 
     if bonus.bonus_type == "hp":
-        hp += 210
-        message = "+210 HP"
+        if bonus_hp_upgrade_level == 0:
+            hp_amount = 200
+        elif bonus_hp_upgrade_level == 1:
+            hp_amount = 230
+        elif bonus_hp_upgrade_level == 2:
+            hp_amount = 260
+        else:
+            hp_amount = 280
+        hp = min(hp_meter_max, hp + hp_amount)
+        if bonus_hp_upgrade_level >= 3:
+            score += 200
+            message = f"+{hp_amount} HP +200 SCORE"
+        else:
+            message = f"+{hp_amount} HP"
         color = "lightblue"
 
     elif bonus.bonus_type == "ammo":
-        ammo += 25
-        message = "+25 AMMO"
+        if bonus_ammo_upgrade_level == 0:
+            ammo_amount = 30
+        elif bonus_ammo_upgrade_level == 1:
+            ammo_amount = 40
+        elif bonus_ammo_upgrade_level == 2:
+            ammo_amount = 50
+        else:
+            ammo_amount = 60
+        ammo = min(max_ammo, ammo + ammo_amount)
+        if bonus_ammo_upgrade_level >= 3:
+            hp = min(hp_meter_max, hp + 100)
+            message = f"+{ammo_amount} AMMO +100 HP"
+        else:
+            message = f"+{ammo_amount} AMMO"
         color = "yellow"
 
-    else:
-        points = 250
+    elif bonus.bonus_type == "coin_multiplier":
+        activate_coin_multiplier()
+        message = "2X COINS FOR 15 SECONDS!"
+        color = "orange"
+
+    elif bonus.bonus_type == "score":
+        if bonus_score_upgrade_level == 0:
+            points = 300
+        elif bonus_score_upgrade_level == 1:
+            points = 400
+        elif bonus_score_upgrade_level == 2:
+            points = 525
+        else:
+            points = 650
 
         if triple_active:
             points *= 3
 
         score += points
-        message = f"+{points} SCORE"
+        if bonus_score_upgrade_level >= 3:
+            ammo = min(max_ammo, ammo + 40)
+            message = f"+{points} SCORE +40 AMMO"
+        else:
+            message = f"+{points} SCORE"
         color = "pink"
-        check_level_up()
-        update_info()
 
     show_points(
         bonus.xcor(),
@@ -967,50 +2734,15 @@ def collect_bonus(bonus):
     )
 
     spawn_visual_effect(bonus.xcor(), bonus.ycor(), "explosion")
-    bonus.engine_flame.hideturtle()
-    bonus.hideturtle()
-    bonus.star_border.clear()
-    bonus.star_border.hideturtle()
-    bonus_ships.remove(bonus)
-
-    # בדיקת עליית רמה
-def check_level_up2():
-    global level, ammo
-    global power_shots, shield_charges, triple_charges
-
-    new_level = score // 1750 + 1
-
-    if new_level <= level:
-        return
-
-    old_level = level
-    level = new_level
-
-    ammo += 20 * (new_level - old_level)
-
-    messages = []
-
-    new_power = new_level // 6 - old_level // 6
-    if new_power > 0:
-        power_shots += new_power
-        messages.append("POWER SHOT READY!")
-
-    new_gadgets = new_level // 4 - old_level // 4
-    if new_gadgets > 0:
-        shield_charges += new_gadgets
-        triple_charges += new_gadgets
-        messages.append("SHIELD + TRIPLE READY!")
-
-    if messages:
-        show_notification(" + ".join(messages), "blue")
-    else:
-        show_notification("LEVEL UP!", "white")
+    recycle_bonus(bonus)
+    total_kills += 1
+    award_coins(3)
+    award_enemy_kills(2)
 
     update_info()
     update_ammo()
 
-    update_info()
-    update_ammo()
+
 # =========================
 # ירי של האויבים
 # =========================
@@ -1060,6 +2792,40 @@ def enemy_shoot():
     delay = 3 * max(300, 1100 - level * 100)
     screen.ontimer(enemy_shoot, delay)
     
+def fire_power_shot_barrage():
+    if not game_started or game_over:
+        return
+    if game_paused:
+        screen.ontimer(fire_power_shot_barrage, 1000)
+        return
+    screen_width = 600
+    for i in range(50):
+        bullet = acquire_bullet(player_laser_sprite)
+        offset = -screen_width / 2 + 10 + i * ((screen_width - 20) / 49)
+        bullet.goto(offset, ship.ycor() + 20)
+        bullet.dx = 0
+        bullet.dy = 12
+        bullets.append(bullet)
+
+    spawn_visual_effect(ship.xcor(), ship.ycor() + 18, "smoke")
+
+
+def activate_power_shot_upgrade_shield():
+    global shield_active
+    if not game_started or game_over:
+        return
+    if game_paused:
+        screen.ontimer(activate_power_shot_upgrade_shield, 1000)
+        return
+    if shield_active:
+        return
+    shield_active = True
+    shield_effect.goto(ship.xcor(), ship.ycor())
+    shield_effect.showturtle()
+    show_notification("UPGRADE SHIELD ACTIVE!", "cyan")
+    screen.ontimer(deactivate_shield, 5000)
+
+
 def power_shot():
     global power_shots
 
@@ -1071,26 +2837,27 @@ def power_shot():
         return
 
     power_shots -= 1
+    fire_power_shot_barrage()
 
-    screen_width = 600
+    extra_shot_delays = (
+        (),
+        (2000,),
+        (2000, 3000),
+        (2000, 3000, 4000),
+    )[power_shot_upgrade_level]
+    for delay in extra_shot_delays:
+        screen.ontimer(fire_power_shot_barrage, delay)
 
-    for i in range(50):
-        bullet = acquire_bullet(player_laser_sprite)
+    if power_shot_upgrade_level >= 3:
+        screen.ontimer(activate_power_shot_upgrade_shield, 4000)
 
-        offset = -screen_width / 2 + 10 + i * ((screen_width - 20) / 49)
-
-        bullet.goto(offset, ship.ycor() + 20)
-        bullet.dx = 0
-        bullet.dy = 12
-        bullets.append(bullet)
-
-    spawn_visual_effect(ship.xcor(), ship.ycor() + 18, "smoke")
     show_notification("POWER SHOT!", "yellow")
     update_info()
+    update_ammo()
 
 
 def activate_shield():
-    global shield_active, shield_charges
+    global shield_active, shield_charges, score
 
     if not game_started or game_over or game_paused or shield_active:
         return
@@ -1106,8 +2873,16 @@ def activate_shield():
 
     show_notification("SHIELD ACTIVE!", "cyan")
     update_info()
+    update_ammo()
 
-    screen.ontimer(deactivate_shield, 15000)
+    duration = 15000
+    if shield_upgrade_level >= 1:
+        duration = 20000
+    if shield_upgrade_level >= 3:
+        duration = 22000
+        score += 300
+        show_notification("SHIELD ACTIVE! +300 SCORE", "cyan")
+    screen.ontimer(deactivate_shield, duration)
 
 
 def deactivate_shield():
@@ -1138,6 +2913,7 @@ def activate_triple():
 
     show_notification("TRIPLE SCORE ACTIVE!", "pink")
     update_info()
+    update_ammo()
 
     screen.ontimer(deactivate_triple, 15000)
 
@@ -1158,7 +2934,7 @@ def deactivate_triple():
 def damage(amount):
     global hp
 
-    if game_over:
+    if game_over or revive_offer_active or revive_immunity_active:
         return
 
     hp -= amount
@@ -1181,12 +2957,148 @@ screen.onkeypress(activate_triple, "H")
 
 
 def end_game():
-    global game_over, game_started, game_paused, resume_countdown_active
-    global last_score, high_score
+    global game_paused, revive_offer_active, revive_offer_seconds
+    global revive_offer_error
 
-    if game_over:
+    if game_over or revive_offer_active:
         return
 
+    revive_offer_active = True
+    revive_offer_seconds = 5
+    revive_offer_error = ""
+    game_paused = True
+    screen.onclick(revive_offer_click)
+    draw_revive_offer()
+    screen.ontimer(revive_offer_tick, 1000)
+
+
+def draw_revive_offer():
+    game_over_message.clear()
+    game_over_message.color("white")
+    game_over_message.goto(0, 100)
+    game_over_message.write(
+        "REVIVE?",
+        align="center",
+        font=("Arial", 36, "bold")
+    )
+    game_over_message.goto(0, 55)
+    game_over_message.write(
+        f"Cost: 4999 coins | Time left: {revive_offer_seconds}s",
+        align="center",
+        font=("Arial", 16, "bold")
+    )
+
+    for left, right, label in ((-150, -10, "YES"), (10, 150, "NO")):
+        game_over_message.penup()
+        game_over_message.goto(left, -5)
+        game_over_message.pendown()
+        for _ in range(2):
+            game_over_message.forward(right - left)
+            game_over_message.right(90)
+            game_over_message.forward(55)
+            game_over_message.right(90)
+        game_over_message.penup()
+        game_over_message.goto((left + right) / 2, -48)
+        game_over_message.write(
+            label,
+            align="center",
+            font=("Arial", 16, "bold")
+        )
+
+    if revive_offer_error:
+        game_over_message.goto(0, -100)
+        game_over_message.color("orange")
+        game_over_message.write(
+            revive_offer_error,
+            align="center",
+            font=("Arial", 14, "bold")
+        )
+    screen.update()
+
+
+def revive_offer_tick():
+    global revive_offer_seconds
+
+    if not revive_offer_active:
+        return
+
+    if revive_offer_seconds <= 1:
+        finish_game_over()
+        return
+
+    revive_offer_seconds -= 1
+    draw_revive_offer()
+    screen.ontimer(revive_offer_tick, 1000)
+
+
+def revive_offer_click(x, y):
+    global coins, hp, power_shots, game_over, game_paused
+    global revive_offer_active, revive_offer_error
+    global revive_immunity_active, revive_immunity_token
+    global moving_left, moving_right, moving_up, moving_down
+    global shield_active
+
+    if not revive_offer_active or not (-60 <= y <= -5):
+        return
+
+    if -150 <= x <= -10:
+        if coins < 4999:
+            revive_offer_error = "NOT ENOUGH COINS"
+            draw_revive_offer()
+            return
+
+        coins -= 4999
+        save_player_profile()
+        draw_coin_badge()
+        revive_offer_active = False
+        game_over = False
+        game_paused = False
+        hp = 1000
+        power_shots = 1
+        moving_left = False
+        moving_right = False
+        moving_up = False
+        moving_down = False
+        shield_active = False
+        shield_effect.hideturtle()
+        revive_immunity_active = True
+        revive_immunity_token += 1
+        immunity_token = revive_immunity_token
+        screen.ontimer(
+            lambda: end_revive_immunity(immunity_token),
+            5000
+        )
+        game_over_message.clear()
+        draw_pause_button()
+        update_info()
+        update_ammo()
+        screen.onclick(game_click)
+        screen.listen()
+        screen.getcanvas().focus_force()
+        show_notification("REVIVED! 5 SECONDS OF INVULNERABILITY", "cyan")
+        game_loop()
+        return
+
+    if 10 <= x <= 150:
+        finish_game_over()
+
+
+def end_revive_immunity(immunity_token):
+    global revive_immunity_active
+
+    if immunity_token == revive_immunity_token:
+        revive_immunity_active = False
+
+
+def finish_game_over():
+    global game_over, game_started, game_paused, resume_countdown_active
+    global revive_offer_active
+    global last_score, high_score
+
+    if game_over and not revive_offer_active:
+        return
+
+    revive_offer_active = False
     game_over = True
     game_started = False
     game_paused = False
@@ -1195,21 +3107,11 @@ def end_game():
 
     if last_score > high_score:
         high_score = last_score
-        if sys.platform == "emscripten":
-            from js import localStorage
-
-            localStorage.setItem("spacewar.high-score", str(high_score))
-        else:
-            try:
-                with open(high_score_file, "w", encoding="utf-8") as file:
-                    file.write(str(high_score))
-            except OSError:
-                pass
+    save_player_profile()
 
     ship.hideturtle()
     clear_game_objects()
     info.hideturtle()
-    ammo_ui.hideturtle()
 
     game_over_message.clear()
     game_over_message.goto(0, 20)
@@ -1235,7 +3137,7 @@ def enemy_spawner():
         screen.ontimer(enemy_spawner, 1000)
         return
 
-    if level % 10 == 0 and boss is None:
+    if level % 9 == 0 and boss is None:
         start_boss_fight()
 
     if boss is None:
@@ -1258,7 +3160,7 @@ def enemy_spawner():
 def game_loop():
     global game_frame_count
     global boss
-    global score, level, ammo, power_shots
+    global score, level, ammo, power_shots, total_kills
     global shield_charges, triple_charges
     if not game_started or game_over:
         return
@@ -1302,11 +3204,14 @@ def game_loop():
 
         # אויב עבר את הגבול
         if enemy.ycor() < -340:
+            if shield_active and shield_upgrade_level >= 2:
+                recycle_enemy(enemy)
+                continue
             show_points(enemy.xcor(), enemy.ycor(), "-30 HP", "red")
             recycle_enemy(enemy)
             damage(30)
 
-            if game_over:
+            if game_over or revive_offer_active:
                 return
 
             continue
@@ -1323,7 +3228,7 @@ def game_loop():
             show_points(enemy.xcor(), enemy.ycor(), "-30 HP", "red")
             damage(30)
 
-            if game_over:
+            if game_over or revive_offer_active:
                 return
 
             continue
@@ -1340,6 +3245,9 @@ def game_loop():
 
                 points = 100 * (3 if triple_active else 1)
                 score += points
+                total_kills += 1
+                award_coins(2)
+                award_enemy_kills(1)
                 show_points(
                     enemy.xcor(),
                     enemy.ycor(),
@@ -1347,12 +3255,12 @@ def game_loop():
                     "pink" if triple_active else "lime"
                 )
 
-                check_level_up()
                 update_info()
 
                 break
 
     if boss is not None:
+        update_boss_movement()
         update_engine_flame(boss)
         update_boss_attack()
 
@@ -1362,7 +3270,7 @@ def game_loop():
             damage(30)
             boss.next_contact_frame = game_frame_count + 50
 
-            if game_over:
+            if game_over or revive_offer_active:
                 return
 
         for bullet in bullets[:]:
@@ -1402,7 +3310,7 @@ def game_loop():
             )
             damage(bullet.damage)
 
-            if game_over:
+            if game_over or revive_offer_active:
                 return
 
     # תנועת חלליות הבונוס
@@ -1410,15 +3318,12 @@ def game_loop():
 
         bonus.sety(bonus.ycor() - 3)
         update_engine_flame(bonus)
-        draw_bonus_star_border(bonus)
+        if game_frame_count % 3 == 0:
+            draw_bonus_star_border(bonus)
 
         # חללית הבונוס יצאה מהמסך
         if bonus.ycor() < -340:
-            bonus.engine_flame.hideturtle()
-            bonus.hideturtle()
-            bonus.star_border.clear()
-            bonus.star_border.hideturtle()
-            bonus_ships.remove(bonus)
+            recycle_bonus(bonus)
             continue
 
         # בדיקת פגיעה באמצעות כדור
@@ -1429,34 +3334,6 @@ def game_loop():
                 recycle_bullet(bullet, bullets)
 
                 collect_bonus(bonus)
-                break
-
-
-                # חישוב רמה
-                new_level = score // 1750 + 1
-
-                if new_level > level:
-                    old_level = level
-                    level = new_level
-
-                    ammo += 20 * (new_level - old_level)
-
-                    # Power Shot בכל 3 רמות
-                    if new_level // 6 > old_level // 6:
-                        power_shots += 1
-
-                    # מגן ופי 3 בכל 2 רמות
-                    if new_level // 5 > old_level // 5:
-                        shield_charges += 1
-                        triple_charges += 1
-                        show_notification(
-                            "NEW SHIELD + TRIPLE SCORE!",
-                            "blue"
-                        )
-
-                    update_info()
-                    update_ammo()
-
                 break
 
     # תנועת כדורי האויבים
@@ -1501,7 +3378,7 @@ def game_loop():
 
             damage(30)
 
-            if game_over:
+            if game_over or revive_offer_active:
                 return
 
     update_visual_effects()
@@ -1521,6 +3398,26 @@ lobby_button = turtle.Turtle()
 lobby_button.hideturtle()
 lobby_button.penup()
 lobby_button.speed(0)
+
+shop_button = turtle.Turtle()
+shop_button.hideturtle()
+shop_button.penup()
+shop_button.speed(0)
+
+switch_player_button = turtle.Turtle()
+switch_player_button.hideturtle()
+switch_player_button.penup()
+switch_player_button.speed(0)
+
+leaderboard_button = turtle.Turtle()
+leaderboard_button.hideturtle()
+leaderboard_button.penup()
+leaderboard_button.speed(0)
+
+leaderboard_ui = turtle.Turtle()
+leaderboard_ui.hideturtle()
+leaderboard_ui.penup()
+leaderboard_ui.speed(0)
 
 lobby_stats = turtle.Turtle()
 lobby_stats.hideturtle()
@@ -1557,40 +3454,47 @@ def clear_game_objects():
         for bullet in bullet_list[:]:
             recycle_bullet(bullet, bullet_list)
 
-    for bonus in bonus_ships:
-        bonus.engine_flame.hideturtle()
-        bonus.hideturtle()
-        bonus.star_border.clear()
-        bonus.star_border.hideturtle()
-    bonus_ships.clear()
+    for bonus in bonus_ships[:]:
+        recycle_bonus(bonus)
 
     if boss is not None:
         boss.engine_flame.hideturtle()
         boss.hideturtle()
         boss = None
     boss_hits_remaining = 0
-    boss_health_ui.clear()
-
     for particle in visual_particles[:]:
         particle.hideturtle()
         visual_particles.remove(particle)
         visual_particle_pool.append(particle)
 
     for text in transient_text[:]:
+        text.generation += 1
         text.clear()
         text.hideturtle()
         transient_text.remove(text)
+        transient_text_pool.append(text)
 
     notification.clear()
     notification.hideturtle()
     info.clear()
     info.hideturtle()
-    ammo_ui.clear()
-    ammo_ui.hideturtle()
+    meters_ui.clear()
+    controls_ui.clear()
+    controls_ui.hideturtle()
+    game_shop_ui.clear()
+    game_shop_ui.hideturtle()
+    lobby_shop_ui.clear()
+    lobby_shop_ui.hideturtle()
     game_over_message.clear()
     game_over_message.hideturtle()
     exit_button.clear()
     exit_button.hideturtle()
+    switch_player_button.clear()
+    switch_player_button.hideturtle()
+    leaderboard_ui.clear()
+    leaderboard_ui.hideturtle()
+    leaderboard_button.clear()
+    leaderboard_button.hideturtle()
     pause_button.clear()
     pause_button.hideturtle()
     pause_message.clear()
@@ -1618,6 +3522,176 @@ def draw_lobby_button():
         font=("Arial", 24, "bold")
     )
     lobby_button.hideturtle()
+
+
+def draw_shop_button(label="SHOP"):
+    shop_button.clear()
+    shop_button.goto(0, -115)
+    shop_button.pencolor("white")
+    shop_button.fillcolor("orange")
+    shop_button.begin_fill()
+    shop_button.goto(-130, -115)
+    shop_button.goto(-130, -55)
+    shop_button.goto(130, -55)
+    shop_button.goto(130, -115)
+    shop_button.goto(0, -115)
+    shop_button.end_fill()
+    shop_button.goto(0, -97)
+    shop_button.color("black")
+    shop_button.write(
+        label,
+        align="center",
+        font=("Arial", 20, "bold")
+    )
+    shop_button.hideturtle()
+
+
+def lobby_shop_back_button_bounds():
+    right_edge = view_bounds[2] if view_bounds else 500
+    top_edge = view_bounds[3] if view_bounds else 350
+    right = right_edge - 12
+    top = top_edge - 12
+    width = 132
+    height = 42
+    return right - width, top - height, right, top
+
+
+def draw_lobby_shop_back_button():
+    left, bottom, right, top = lobby_shop_back_button_bounds()
+    shop_button.clear()
+    shop_button.color("white", "#3070a5")
+    shop_button.goto(left, bottom)
+    shop_button.pendown()
+    shop_button.begin_fill()
+    shop_button.goto(right, bottom)
+    shop_button.goto(right, top)
+    shop_button.goto(left, top)
+    shop_button.goto(left, bottom)
+    shop_button.end_fill()
+    shop_button.penup()
+    shop_button.goto((left + right) / 2, bottom + 12)
+    shop_button.color("white")
+    shop_button.write(
+        "BACK TO LOBBY",
+        align="center",
+        font=("Arial", 10, "bold")
+    )
+    shop_button.hideturtle()
+
+
+def draw_switch_player_button():
+    switch_player_button.clear()
+    switch_player_button.goto(0, -195)
+    switch_player_button.pencolor("white")
+    switch_player_button.fillcolor("darkslateblue")
+    switch_player_button.begin_fill()
+    switch_player_button.goto(-130, -195)
+    switch_player_button.goto(-130, -135)
+    switch_player_button.goto(130, -135)
+    switch_player_button.goto(130, -195)
+    switch_player_button.goto(0, -195)
+    switch_player_button.end_fill()
+    switch_player_button.goto(0, -177)
+    switch_player_button.color("white")
+    switch_player_button.write(
+        "SWITCH PLAYER",
+        align="center",
+        font=("Arial", 16, "bold")
+    )
+    switch_player_button.hideturtle()
+
+
+def draw_leaderboard_button():
+    leaderboard_button.clear()
+    leaderboard_button.goto(0, 325)
+    leaderboard_button.pencolor("white")
+    leaderboard_button.fillcolor("#174a73")
+    leaderboard_button.begin_fill()
+    leaderboard_button.goto(-145, 325)
+    leaderboard_button.goto(-145, 280)
+    leaderboard_button.goto(145, 280)
+    leaderboard_button.goto(145, 325)
+    leaderboard_button.goto(0, 325)
+    leaderboard_button.end_fill()
+    leaderboard_button.goto(0, 293)
+    leaderboard_button.color("white")
+    leaderboard_button.write(
+        "LEADERBOARD",
+        align="center",
+        font=("Arial", 16, "bold")
+    )
+    leaderboard_button.hideturtle()
+
+
+def draw_leaderboard():
+    leaderboard_ui.clear()
+    leaderboard_ui.color("#a9c8e8", "#101b2c")
+    leaderboard_ui.goto(155, -125)
+    leaderboard_ui.pendown()
+    leaderboard_ui.begin_fill()
+    for _ in range(2):
+        leaderboard_ui.forward(335)
+        leaderboard_ui.left(90)
+        leaderboard_ui.forward(385)
+        leaderboard_ui.left(90)
+    leaderboard_ui.end_fill()
+    leaderboard_ui.penup()
+
+    leaderboard_ui.color("white")
+    leaderboard_ui.goto(322, 230)
+    leaderboard_ui.write(
+        "TOP 10 PLAYERS",
+        align="center",
+        font=("Arial", 19, "bold")
+    )
+    leaderboard_ui.goto(175, 198)
+    leaderboard_ui.write("RANK", align="left", font=("Arial", 11, "bold"))
+    leaderboard_ui.goto(250, 198)
+    leaderboard_ui.write("POINTS", align="left", font=("Arial", 11, "bold"))
+    leaderboard_ui.goto(470, 198)
+    leaderboard_ui.write("PLAYER", align="right", font=("Arial", 11, "bold"))
+
+    entries = leaderboard_entries()
+    if not entries:
+        leaderboard_ui.goto(322, 160)
+        leaderboard_ui.write(
+            "No scores yet",
+            align="center",
+            font=("Arial", 13, "normal")
+        )
+        return
+
+    for rank, (points, name) in enumerate(entries, start=1):
+        row_y = 170 - (rank - 1) * 28
+        leaderboard_ui.goto(180, row_y)
+        leaderboard_ui.write(
+            f"{rank}.",
+            align="left",
+            font=("Arial", 12, "bold")
+        )
+        leaderboard_ui.goto(250, row_y)
+        leaderboard_ui.write(
+            f"{points:,}",
+            align="left",
+            font=("Arial", 12, "normal")
+        )
+        leaderboard_ui.goto(470, row_y)
+        leaderboard_ui.write(
+            name[:24],
+            align="right",
+            font=("Arial", 12, "normal")
+        )
+    leaderboard_ui.hideturtle()
+
+
+def toggle_leaderboard():
+    global leaderboard_visible
+
+    leaderboard_visible = not leaderboard_visible
+    if leaderboard_visible:
+        draw_leaderboard()
+    else:
+        leaderboard_ui.clear()
 
 
 def draw_exit_button():
@@ -1719,6 +3793,7 @@ def resume_countdown_tick():
 
 def return_to_lobby():
     global game_started, game_over, game_paused, resume_countdown_active
+    global revive_offer_active
 
     if not game_started:
         show_lobby()
@@ -1727,17 +3802,64 @@ def return_to_lobby():
     game_started = False
     game_over = True
     game_paused = False
+    revive_offer_active = False
     resume_countdown_active = False
 
     clear_game_objects()
     show_lobby()
 
 
+def prompt_for_player():
+    while True:
+        entered_name = screen.textinput(
+            "SPACE WAR",
+            "What is your name? (up to 24 characters)"
+        )
+        if entered_name is None:
+            return False
+
+        entered_name = entered_name.strip()
+        if not entered_name:
+            show_notification("A name is required to continue.", "orange")
+            continue
+        if len(entered_name) > 24:
+            show_notification("Name must be 24 characters or fewer.", "orange")
+            continue
+
+        profile = player_profiles.get(entered_name.casefold(), {})
+        if not isinstance(profile, dict):
+            profile = {}
+        has_password = (
+            "password_salt" in profile or
+            "password_hash" in profile
+        )
+        if has_password:
+            if not authenticate_player(entered_name, profile):
+                return False
+        elif not create_player_password(entered_name):
+            return False
+
+        load_player_profile(entered_name)
+        notification.clear()
+        return True
+
+
+def switch_player():
+    if sys.platform == "emscripten":
+        return
+    prompt_for_player()
+    show_lobby()
+
+
 def show_lobby():
-    global game_started, game_over
+    global game_started, game_over, leaderboard_visible, revive_offer_active
+    global lobby_shop_visible
 
     game_started = False
     game_over = True
+    revive_offer_active = False
+    lobby_shop_visible = False
+    leaderboard_visible = False
     set_background(lobby_background)
 
     clear_game_objects()
@@ -1746,6 +3868,7 @@ def show_lobby():
 
     lobby_title.clear()
     lobby_stats.clear()
+    shop_button.clear()
     lobby_title.goto(0, 155)
     lobby_title.write(
         "SPACE WAR",
@@ -1754,15 +3877,21 @@ def show_lobby():
     )
     lobby_title.hideturtle()
 
-    lobby_stats.goto(0, 75)
+    lobby_stats.goto(0, 50)
     lobby_stats.write(
-        f"Last Score: {last_score}\nHigh Score: {high_score}",
+        f"Player: {current_player_name or 'No player selected'}"
+        f"\nLast Score: {last_score}\nHigh Score: {high_score}",
         align="center",
         font=("Arial", 18, "bold")
     )
     lobby_stats.hideturtle()
 
+    draw_coin_badge()
     draw_lobby_button()
+    draw_shop_button()
+    if sys.platform != "emscripten":
+        draw_switch_player_button()
+    draw_leaderboard_button()
     screen.onclick(lobby_click)
     screen.listen()
     screen.getcanvas().focus_force()
@@ -1772,29 +3901,46 @@ def show_lobby():
 def start_game():
     global game_started, game_over, hp, ammo, power_shots
     global shield_charges, triple_charges, triple_active, shield_active
-    global score, level, moving_left, moving_right, moving_up, moving_down
+    global coin_multiplier_active, coin_multiplier_token
+    global score, level, enemy_kills, total_kills
+    global moving_left, moving_right, moving_up, moving_down
     global game_paused, resume_countdown_active
+    global revive_offer_active, revive_immunity_active, revive_immunity_token
+    global lobby_shop_visible
     global boss_hits_total
     global boss_special_damage
+    global boss_movement_speed
     global boss_phase_three_minions
     if game_started:
         return
+    if current_player_name is None:
+        show_notification("Choose a player before starting.", "orange")
+        return
+
+    notification.clear()
     game_started = True
     game_over = False
     game_paused = False
+    revive_offer_active = False
+    revive_immunity_active = False
+    revive_immunity_token += 1
+    lobby_shop_visible = False
     resume_countdown_active = False
     set_background(game_background)
     hp = 1000
-    ammo = 30
-    power_shots = 0
-    shield_charges = 0
-    triple_charges = 0
+    ammo = 20
+    activate_next_run_shop_items()
     triple_active = False
     shield_active = False
+    coin_multiplier_active = False
+    coin_multiplier_token += 1
     score = 0
     level = 1
+    enemy_kills = 0
+    total_kills = 0
     boss_hits_total = 20
     boss_special_damage = 50
+    boss_movement_speed = 3.0
     boss_phase_three_minions = 20
     moving_left = False
     moving_right = False
@@ -1806,7 +3952,16 @@ def start_game():
     lobby_stats.hideturtle()
     lobby_button.clear()
     lobby_button.hideturtle()
+    shop_button.clear()
+    shop_button.hideturtle()
+    switch_player_button.clear()
+    switch_player_button.hideturtle()
+    leaderboard_button.clear()
+    leaderboard_button.hideturtle()
+    leaderboard_ui.clear()
+    leaderboard_ui.hideturtle()
     ship.showturtle()
+    draw_controls()
     update_info()
     update_ammo()
     draw_exit_button()
@@ -1815,12 +3970,54 @@ def start_game():
     screen.onclick(game_click)
     enemy_spawner()
     enemy_shoot()
-    ammo_regeneration()
+    screen.ontimer(ammo_regeneration, 3500)
     create_bonus_ship()
     game_loop()
+
+
+def show_shop():
+    global lobby_shop_page, lobby_shop_visible
+
+    lobby_title.clear()
+    lobby_stats.clear()
+    lobby_button.clear()
+    switch_player_button.clear()
+    leaderboard_button.clear()
+    leaderboard_ui.clear()
+    lobby_button.hideturtle()
+    lobby_title.hideturtle()
+    lobby_shop_page = 0
+    lobby_shop_visible = True
+    draw_lobby_shop_carousel()
+    draw_coin_badge()
+    draw_lobby_shop_back_button()
+    screen.onclick(shop_click)
+    screen.update()
+
+
 def lobby_click(x, y):
-    if -130 <= x <= 130 and -35 <= y <= 25:
+    if -145 <= x <= 145 and 280 <= y <= 325:
+        toggle_leaderboard()
+    elif -130 <= x <= 130 and -35 <= y <= 25:
         start_game()
+    elif -130 <= x <= 130 and -115 <= y <= -55:
+        show_shop()
+    elif (
+        sys.platform != "emscripten" and
+        -130 <= x <= 130 and
+        -195 <= y <= -135
+    ):
+        switch_player()
+
+
+def shop_click(x, y):
+    if handle_lobby_shop_click(x, y):
+        return
+    left, bottom, right, top = lobby_shop_back_button_bounds()
+    if left <= x <= right and bottom <= y <= top:
+        show_lobby()
+
+
 def game_click(x, y):
     if 135 <= x <= 215 and 322 <= y <= 346:
         toggle_pause()
@@ -1828,6 +4025,30 @@ def game_click(x, y):
     if 220 <= x <= 290 and 322 <= y <= 346:
         return_to_lobby()
         return
+    if handle_game_shop_click(x, y):
+        return
     shoot(x, y)
+
+
+def restore_or_select_player():
+    if sys.platform == "emscripten":
+        load_player_profile("Web Player")
+        return
+
+    saved_name = load_last_player_name()
+    if saved_name is None and len(player_profiles) == 1:
+        profile = next(iter(player_profiles.values()))
+        if isinstance(profile, dict):
+            saved_name = profile.get("name")
+            if not isinstance(saved_name, str) or len(saved_name) > 24:
+                saved_name = None
+
+    if saved_name is not None:
+        load_player_profile(saved_name)
+    else:
+        prompt_for_player()
+
+
+restore_or_select_player()
 show_lobby()
 screen.mainloop()

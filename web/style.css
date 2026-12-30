@@ -73,16 +73,6 @@ h1 {
   background: #000;
 }
 
-footer {
-  padding: 10px 0;
-  color: #bdc9df;
-  font-size: 0.95rem;
-}
-
-footer p {
-  margin: 8px 0;
-}
-
 @media (max-width: 640px) {
   .sidebar {
     padding: 16px 12px;
