@@ -4032,7 +4032,10 @@ def game_click(x, y):
 
 def restore_or_select_player():
     if sys.platform == "emscripten":
-        load_player_profile("Web Player")
+        web_name = globals().get("web_player_name")
+        if not isinstance(web_name, str) or not web_name.strip():
+            web_name = "Web Player"
+        load_player_profile(web_name.strip()[:24])
         return
 
     saved_name = load_last_player_name()

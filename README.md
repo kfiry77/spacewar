@@ -89,10 +89,11 @@ python -m http.server 8000 --directory dist
 ```
 
 Open `http://localhost:8000` in a modern browser. The first load downloads
-Pyodide and the Python packages, so it can take a little while. Browser
-mode automatically uses a temporary `Web Player` profile without a login
-prompt, player switching, or browser storage. Web progress is discarded when
-the page is reloaded; desktop profiles are saved in `players.json`.
+Pyodide and the Python packages after Google sign-in, so it can take a little
+while. Browser mode uses a temporary profile named after the signed-in Google
+account; sign-in does not sync progress. Web progress is discarded when the
+page is reloaded or the player signs out; desktop profiles are saved in
+`players.json`.
 The browser game fills the available page height, with controls and status in
 the sidebar; it resizes with the browser window.
 
@@ -116,6 +117,26 @@ The GitHub Actions workflow builds and publishes the site on pushes to
 `main`. Enable **Settings → Pages → Build and deployment → Source: GitHub
 Actions** once in the repository settings. The public URL will be
 `https://kfiry77.github.io/spacewar/`.
+
+### Configure Google sign-in
+
+1. In Supabase, open **Authentication > Sign In / Providers > Google** and
+   copy the callback URL shown there.
+2. In Google Cloud, create a **Web application** OAuth client. Use
+   `https://kfiry77.github.io` as an authorized JavaScript origin and the
+   Supabase callback URL as an authorized redirect URI. If the consent screen
+   is still in Testing, add the Google account as a test user.
+3. Enter the Google client ID and secret in the Supabase Google provider
+   settings and enable the provider.
+4. In Supabase **Authentication > URL Configuration**, set the Site URL to
+   `https://kfiry77.github.io/spacewar/` and allow that exact redirect URL.
+   To test locally, also allow `http://localhost:8000/` in Supabase and add
+   `http://localhost:8000` to the Google client's authorized origins.
+
+`web/auth.js` uses only the public Supabase project URL and publishable key.
+Never put the Google client secret, a Supabase secret/service-role key, or a
+database password in the web build. Sign-in gates the browser UI; the static
+game files remain public on GitHub Pages.
 
 ## Controls
 

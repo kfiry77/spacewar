@@ -2,6 +2,7 @@
 __pycache__/
 coins.txt
 players.json
+client_secret_*.json
 last_player.txt
 *.py[codz]
 *$py.class
@@ -224,3 +225,4 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.config

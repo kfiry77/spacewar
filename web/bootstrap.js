@@ -1,3 +1,5 @@
+import { authenticate } from "./auth.js";
+
 const statusElement = document.querySelector("#status");
 const gameElement = document.querySelector("#game");
 const gameDirectory = "/home/pyodide";
@@ -53,8 +55,9 @@ function openGamePage(html) {
   return channel.port1;
 }
 
-async function startGame() {
+async function startGame(playerName) {
   setStatus("Loading Python runtime…");
+  const { loadPyodide } = await import("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.mjs");
   const pyodide = await loadPyodide();
 
   setStatus("Loading game libraries…");
@@ -90,6 +93,7 @@ await micropip.install(backend_wheel_url)
 
   pyodide.FS.chdir(gameDirectory);
   pyodide.globals.set("open_game_page", openGamePage);
+  pyodide.globals.set("signed_in_player_name", playerName);
 
   setStatus("Starting Space War…");
   await pyodide.runPythonAsync(`
@@ -99,7 +103,11 @@ import tkinter_web.embed
 
 sys.path.insert(0, "/home/pyodide")
 tkinter_web.embed.setup(open_game_page)
-game = runpy.run_path("main.py", run_name="__main__")
+game = runpy.run_path(
+    "main.py",
+    init_globals={"web_player_name": signed_in_player_name},
+    run_name="__main__",
+)
 game_window = game["window"]
 game_window.overrideredirect(True)
 game_window.minsize(1, 1)
@@ -126,7 +134,19 @@ def resize_game_window(width, height):
   setStatus("Space War is ready. Click START GAME to play.");
 }
 
-startGame().catch((error) => {
+async function initialize() {
+  const player = await authenticate();
+  if (!player) return;
+
+  document.querySelector("main").classList.remove("sign-in-screen");
+  document.querySelector("#game-panel").hidden = false;
+  document.querySelector("#game-intro").hidden = false;
+  statusElement.hidden = false;
+  await startGame(player.name);
+}
+
+initialize().catch((error) => {
   console.error(error);
+  statusElement.hidden = false;
   setStatus(`The game could not start: ${error.message}`);
 });

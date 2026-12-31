@@ -29,6 +29,38 @@ main {
   padding: 32px 24px;
 }
 
+.sign-in-screen {
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+}
+
+.sign-in-screen .sidebar {
+  text-align: center;
+}
+
+.auth-controls {
+  margin-bottom: 24px;
+}
+
+#auth-status {
+  color: #bdc9df;
+}
+
+.auth-controls button {
+  padding: 8px 16px;
+  border: 1px solid #6486c6;
+  border-radius: 6px;
+  background: #14264a;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.auth-controls button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .eyebrow {
   margin: 0;
   color: #9ab8ed;

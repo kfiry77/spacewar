@@ -6,21 +6,25 @@
   <meta name="theme-color" content="#080d1a">
   <title>Space War</title>
   <link rel="stylesheet" href="style.css">
-  <script src="https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js"></script>
   <script type="module" src="bootstrap.js"></script>
 </head>
 <body>
-  <main>
-    <section class="game-panel" aria-label="Space War game">
+  <main class="sign-in-screen">
+    <section class="game-panel" id="game-panel" aria-label="Space War game" hidden>
       <div id="game"></div>
     </section>
     <aside class="sidebar">
       <header>
         <p class="eyebrow">A Python arcade game</p>
         <h1>SPACE WAR</h1>
-        <p class="intro">Controls are beside the arena on the left. Live game stats appear on the right.</p>
+        <p class="intro" id="game-intro" hidden>Controls are beside the arena on the left. Live game stats appear on the right.</p>
       </header>
-      <p id="status" role="status" aria-live="polite">Loading Python game runtime…</p>
+      <div class="auth-controls">
+        <p id="auth-status" role="status">Checking sign-in...</p>
+        <button id="sign-in" type="button" hidden>Sign in with Google</button>
+        <button id="sign-out" type="button" hidden>Sign out</button>
+      </div>
+      <p id="status" role="status" aria-live="polite" hidden></p>
     </aside>
   </main>
 </body>

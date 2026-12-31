@@ -30,7 +30,11 @@ def main():
     if DIST.exists():
         shutil.rmtree(DIST)
 
-    shutil.copytree(ROOT / "web", DIST)
+    shutil.copytree(
+        ROOT / "web",
+        DIST,
+        ignore=shutil.ignore_patterns("client_secret_*.json"),
+    )
     (DIST / "vendor" / BACKEND_WHEEL).write_bytes(wheel)
     shutil.copy2(ROOT / "main.py", DIST / "main.py")
     shutil.copytree(
