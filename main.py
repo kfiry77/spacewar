@@ -285,8 +285,41 @@ def leaderboard_entries():
             points = 0
         entries.append((points, name.strip()))
 
+        entries.extend(web_leaderboard_entries)
     entries.sort(key=lambda entry: (-entry[0], entry[1].casefold()))
     return entries[:10]
+
+
+web_leaderboard_entries = []
+
+
+def set_web_leaderboard(entries_json):
+        global web_leaderboard_entries
+
+        try:
+            entries = json.loads(entries_json)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(entries, list):
+            return
+
+        parsed_entries = []
+        for entry in entries[:10]:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            try:
+                points = max(0, int(entry.get("high_score", 0)))
+            except (OverflowError, TypeError, ValueError):
+                continue
+            parsed_entries.append((points, name.strip()[:24]))
+        web_leaderboard_entries = parsed_entries
+
+
+if sys.platform == "emscripten":
+        set_web_leaderboard(globals().get("web_leaderboard") or "[]")
 
 
 password_hash_iterations = 310000

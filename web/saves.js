@@ -13,6 +13,15 @@ const saveFields = [
 ];
 const saveDelayMs = 1500;
 
+export async function loadLeaderboard(client) {
+  const { data, error } = await client.rpc("top_player_scores");
+  if (error) throw error;
+  // The player's own row is dropped; the game adds its live high score instead.
+  return (data || [])
+    .filter((row) => !row.is_me)
+    .map((row) => ({ name: String(row.display_name), high_score: Number(row.high_score) || 0 }));
+}
+
 export async function loadSave(client, userId) {
   const { data, error } = await client
     .from("player_saves")

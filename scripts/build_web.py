@@ -49,6 +49,38 @@ def main():
         encoding="utf-8",
     )
 
+    version = build_version()
+    rewrite(DIST / "index.html", {
+        '<link rel="stylesheet" href="style.css">':
+            f'<meta name="build-version" content="{version}">\n'
+            f'  <link rel="stylesheet" href="style.css?v={version}">',
+        '<script type="module" src="bootstrap.js">':
+            f'<script type="module" src="bootstrap.js?v={version}">',
+    })
+    rewrite(DIST / "bootstrap.js", {
+        'from "./auth.js"': f'from "./auth.js?v={version}"',
+        'from "./saves.js"': f'from "./saves.js?v={version}"',
+    })
+
+
+def build_version():
+    # A content hash changes whenever any published file changes, including uncommitted edits.
+    digest = hashlib.sha256()
+    for path in sorted(DIST.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(DIST).as_posix().encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
+def rewrite(path, replacements):
+    text = path.read_bytes().decode("utf-8")
+    for old, new in replacements.items():
+        if text.count(old) != 1:
+            raise ValueError(f"Expected exactly one {old!r} in {path.name}")
+        text = text.replace(old, new)
+    path.write_bytes(text.encode("utf-8"))
+
 
 if __name__ == "__main__":
     main()

@@ -1,16 +1,32 @@
 import { authenticate } from "./auth.js";
-import { createSaver, loadSave } from "./saves.js";
+import { createSaver, loadLeaderboard, loadSave } from "./saves.js";
+
+const leaderboardRefreshMs = 30000;
+const buildVersion = document.querySelector('meta[name="build-version"]')?.content;
 
 const statusElement = document.querySelector("#status");
 const gameElement = document.querySelector("#game");
 const gameDirectory = "/home/pyodide";
 
+if (buildVersion) {
+  const versionElement = document.querySelector("#build-version");
+  versionElement.textContent = `Version ${buildVersion}`;
+  versionElement.hidden = false;
+}
+
 function setStatus(message) {
   statusElement.textContent = message;
 }
 
+// Each deploy gets a new version, so a refresh never reuses files cached from an older build.
+function versionedUrl(path) {
+  const url = new URL(path, document.baseURI);
+  if (buildVersion) url.searchParams.set("v", buildVersion);
+  return url;
+}
+
 async function fetchFile(path) {
-  const response = await fetch(new URL(path, document.baseURI));
+  const response = await fetch(versionedUrl(path));
   if (!response.ok) {
     throw new Error(`Could not load ${path} (${response.status})`);
   }
@@ -56,7 +72,7 @@ function openGamePage(html) {
   return channel.port1;
 }
 
-async function startGame(playerName, savedProfile, saver) {
+async function startGame(playerName, savedProfile, saver, leaderboard) {
   setStatus("Loading Python runtime…");
   const { loadPyodide } = await import("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.mjs");
   const pyodide = await loadPyodide();
@@ -97,6 +113,7 @@ await micropip.install(backend_wheel_url)
   pyodide.globals.set("signed_in_player_name", playerName);
   pyodide.globals.set("signed_in_player_profile", JSON.stringify(savedProfile));
   pyodide.globals.set("save_signed_in_profile", saver.save);
+  pyodide.globals.set("signed_in_leaderboard", JSON.stringify(leaderboard));
 
   setStatus("Starting Space War…");
   await pyodide.runPythonAsync(`
@@ -112,9 +129,11 @@ game = runpy.run_path(
         "web_player_name": signed_in_player_name,
         "web_player_profile": signed_in_player_profile,
         "web_save_profile": save_signed_in_profile,
+        "web_leaderboard": signed_in_leaderboard,
     },
     run_name="__main__",
 )
+set_web_leaderboard = game["set_web_leaderboard"]
 game_window = game["window"]
 game_window.overrideredirect(True)
 game_window.minsize(1, 1)
@@ -139,6 +158,16 @@ def resize_game_window(width, height):
   });
   resizeObserver.observe(gameElement);
   setStatus("Space War is ready. Click START GAME to play.");
+  return pyodide.globals.get("set_web_leaderboard");
+}
+
+async function fetchLeaderboard(client) {
+  try {
+    return await loadLeaderboard(client);
+  } catch (error) {
+    console.error("Could not load the shared leaderboard", error);
+    return [];
+  }
 }
 
 async function initialize() {
@@ -151,13 +180,21 @@ async function initialize() {
   statusElement.hidden = false;
 
   setStatus("Loading your saved progress…");
-  const savedProfile = await loadSave(player.client, player.userId);
+  const [savedProfile, leaderboard] = await Promise.all([
+    loadSave(player.client, player.userId),
+    fetchLeaderboard(player.client),
+  ]);
   const saver = createSaver(player.client, player.userId, player.name, setStatus);
   player.beforeSignOut = saver.flush;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") saver.flush();
   });
-  await startGame(player.name, savedProfile, saver);
+  const setLeaderboard = await startGame(player.name, savedProfile, saver, leaderboard);
+  // New scores appear the next time the player opens the lobby leaderboard.
+  setInterval(async () => {
+    if (document.visibilityState !== "visible") return;
+    setLeaderboard(JSON.stringify(await fetchLeaderboard(player.client)));
+  }, leaderboardRefreshMs);
 }
 
 initialize().catch((error) => {

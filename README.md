@@ -108,6 +108,12 @@ SPACEWAR_BACKEND_WHEEL=/path/to/tkinter_web_backend-0.1.4-py3-none-any.whl pytho
 After the updated site is deployed, the wheel can also be downloaded from its
 `vendor/` directory. Pyodide and Pillow still load from their CDN.
 
+GitHub Pages lets browsers cache files for 10 minutes. To make a refresh load
+the latest deploy, the build computes a version from the published files'
+contents and adds it to every site file URL (`?v=...`). The version is shown at
+the bottom of the sidebar and changes with every deploy that changes the site,
+so you can tell whether a refresh picked up a new deploy.
+
 Pyodide omits the standard-library `turtle` module, so the browser build
 includes CPython 3.13's unmodified `turtle.py` source in `web/vendor/`.
 Its original permissive license notice is retained in that file.
@@ -149,6 +155,13 @@ sent when the tab is hidden and before the player signs out; closing the tab
 within that short window can lose the last change. Players can edit their own
 saved values from the browser, so these saves are not suitable for a trusted
 public leaderboard.
+
+To share the lobby leaderboard between players, also run
+[`supabase/leaderboard.sql`](supabase/leaderboard.sql). It adds a read-only
+`top_player_scores` function that returns only the top 10 display names and
+high scores to signed-in players. The browser refreshes this list every 30
+seconds; new scores appear the next time the leaderboard is opened. Because
+players control their own saved scores, treat this board as a casual one.
 
 ## Controls
 
