@@ -90,10 +90,9 @@ python -m http.server 8000 --directory dist
 
 Open `http://localhost:8000` in a modern browser. The first load downloads
 Pyodide and the Python packages after Google sign-in, so it can take a little
-while. Browser mode uses a temporary profile named after the signed-in Google
-account; sign-in does not sync progress. Web progress is discarded when the
-page is reloaded or the player signs out; desktop profiles are saved in
-`players.json`.
+while. Browser mode uses a profile named after the signed-in Google account.
+Its high score, coins, and upgrades are saved to Supabase, so they follow the
+player across devices; desktop profiles are saved in `players.json`.
 The browser game fills the available page height, with controls and status in
 the sidebar; it resizes with the browser window.
 
@@ -137,6 +136,19 @@ Actions** once in the repository settings. The public URL will be
 Never put the Google client secret, a Supabase secret/service-role key, or a
 database password in the web build. Sign-in gates the browser UI; the static
 game files remain public on GitHub Pages.
+
+### Configure cloud saves
+
+Run [`supabase/player_saves.sql`](supabase/player_saves.sql) once in the
+Supabase **SQL Editor**. It creates the `player_saves` table with Row Level
+Security so each signed-in player can read and write only their own row.
+
+The browser loads the player's row before the game starts. Saves are batched
+and written about 1.5 seconds after the game changes. A pending save is also
+sent when the tab is hidden and before the player signs out; closing the tab
+within that short window can lose the last change. Players can edit their own
+saved values from the browser, so these saves are not suitable for a trusted
+public leaderboard.
 
 ## Controls
 

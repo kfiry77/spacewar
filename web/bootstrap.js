@@ -1,4 +1,5 @@
 import { authenticate } from "./auth.js";
+import { createSaver, loadSave } from "./saves.js";
 
 const statusElement = document.querySelector("#status");
 const gameElement = document.querySelector("#game");
@@ -55,7 +56,7 @@ function openGamePage(html) {
   return channel.port1;
 }
 
-async function startGame(playerName) {
+async function startGame(playerName, savedProfile, saver) {
   setStatus("Loading Python runtime…");
   const { loadPyodide } = await import("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.mjs");
   const pyodide = await loadPyodide();
@@ -94,6 +95,8 @@ await micropip.install(backend_wheel_url)
   pyodide.FS.chdir(gameDirectory);
   pyodide.globals.set("open_game_page", openGamePage);
   pyodide.globals.set("signed_in_player_name", playerName);
+  pyodide.globals.set("signed_in_player_profile", JSON.stringify(savedProfile));
+  pyodide.globals.set("save_signed_in_profile", saver.save);
 
   setStatus("Starting Space War…");
   await pyodide.runPythonAsync(`
@@ -105,7 +108,11 @@ sys.path.insert(0, "/home/pyodide")
 tkinter_web.embed.setup(open_game_page)
 game = runpy.run_path(
     "main.py",
-    init_globals={"web_player_name": signed_in_player_name},
+    init_globals={
+        "web_player_name": signed_in_player_name,
+        "web_player_profile": signed_in_player_profile,
+        "web_save_profile": save_signed_in_profile,
+    },
     run_name="__main__",
 )
 game_window = game["window"]
@@ -142,7 +149,15 @@ async function initialize() {
   document.querySelector("#game-panel").hidden = false;
   document.querySelector("#game-intro").hidden = false;
   statusElement.hidden = false;
-  await startGame(player.name);
+
+  setStatus("Loading your saved progress…");
+  const savedProfile = await loadSave(player.client, player.userId);
+  const saver = createSaver(player.client, player.userId, player.name, setStatus);
+  player.beforeSignOut = saver.flush;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saver.flush();
+  });
+  await startGame(player.name, savedProfile, saver);
 }
 
 initialize().catch((error) => {

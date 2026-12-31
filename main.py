@@ -381,6 +381,12 @@ def save_player_profile():
         **credentials,
     }
     if sys.platform == "emscripten":
+        web_save_profile = globals().get("web_save_profile")
+        if web_save_profile is not None:
+            try:
+                web_save_profile(json.dumps(player_profiles[profile_key]))
+            except Exception as error:
+                print(f"Could not save web profile: {error}")
         return
 
     profiles_json = json.dumps(player_profiles, ensure_ascii=False)
@@ -4035,7 +4041,14 @@ def restore_or_select_player():
         web_name = globals().get("web_player_name")
         if not isinstance(web_name, str) or not web_name.strip():
             web_name = "Web Player"
-        load_player_profile(web_name.strip()[:24])
+        web_name = web_name.strip()[:24]
+        try:
+            saved_profile = json.loads(globals().get("web_player_profile") or "{}")
+        except (TypeError, ValueError):
+            saved_profile = {}
+        if isinstance(saved_profile, dict):
+            player_profiles[web_name.casefold()] = {**saved_profile, "name": web_name}
+        load_player_profile(web_name)
         return
 
     saved_name = load_last_player_name()

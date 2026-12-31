@@ -23,12 +23,14 @@ export async function authenticate() {
     status.textContent = message;
   }
 
+  let client;
   let auth;
   try {
     const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm");
-    ({ auth } = createClient(supabaseUrl, supabasePublishableKey, {
+    client = createClient(supabaseUrl, supabasePublishableKey, {
       auth: { flowType: "pkce", detectSessionInUrl: false },
-    }));
+    });
+    ({ auth } = client);
   } catch (error) {
     reportError("Could not load sign-in. Refresh the page to try again.", error);
     return false;
@@ -70,6 +72,12 @@ export async function authenticate() {
       const playerName = String(
         metadata.full_name || metadata.name || userData.user.email?.split("@")[0] || "",
       ).trim().slice(0, 24) || "Web Player";
+      const player = {
+        name: playerName,
+        userId: userData.user.id,
+        client,
+        beforeSignOut: null,
+      };
 
       // A reload also tears down the running Pyodide game when another tab signs out.
       auth.onAuthStateChange((event) => {
@@ -78,6 +86,7 @@ export async function authenticate() {
       signOutButton.addEventListener("click", async () => {
         signOutButton.disabled = true;
         try {
+          if (player.beforeSignOut) await player.beforeSignOut();
           const { error } = await auth.signOut({ scope: "local" });
           if (error) throw error;
         } catch (error) {
@@ -87,7 +96,7 @@ export async function authenticate() {
       });
       status.textContent = `Signed in as ${playerName}.`;
       signOutButton.hidden = false;
-      return { name: playerName };
+      return player;
     }
     if (code !== null) throw new Error("No session was returned after sign-in.");
     status.textContent = "Sign in with Google to play.";
