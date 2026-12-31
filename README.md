@@ -14,8 +14,7 @@ SPACE WAR is a single-player arcade shooter built with Python, Turtle graphics, 
 - Power Shot, shield, and Triple Score power-ups
 - Pause/resume flow with a three-second countdown
 - Lobby Shop button with a placeholder screen for future coin purchases
-- Separate player profiles for each entered name, including high scores and coins
-- Player passwords of up to six digits, stored as salted PBKDF2 hashes
+- Saved high score, coins, and upgrades
 - Lobby leaderboard showing the top 10 player high scores
 - Custom ship, enemy, laser, background, and particle graphics
 
@@ -65,15 +64,12 @@ From the project directory:
 python main.py
 ```
 
-On the first launch, enter a name and create a password before the lobby opens.
-The game remembers the last player and loads that profile automatically next
-time. Use **SWITCH PLAYER** in the lobby to choose another profile; a password
-is required to open an existing password-protected profile. Passwords must be
-1-6 digits and are stored as salted hashes, not plaintext.
-
-These are local game profiles, not server accounts. A short numeric password
-and local storage cannot protect profile data from someone with access to the
-computer or browser storage.
+The desktop game keeps one local player profile in `players.json` and opens
+straight to the lobby. Your high score, coins, and upgrades are restored on the
+next launch. If `players.json` comes from an older version with several
+password-protected players, the game keeps the last player used (or the one
+with the highest score), removes the other profiles and all password data, and
+saves the cleaned file.
 
 ## Play in a Browser
 
@@ -92,7 +88,7 @@ Open `http://localhost:8000` in a modern browser. The first load downloads
 Pyodide and the Python packages after Google sign-in, so it can take a little
 while. Browser mode uses a profile named after the signed-in Google account.
 Its high score, coins, and upgrades are saved to Supabase, so they follow the
-player across devices; desktop profiles are saved in `players.json`.
+player across devices; the desktop profile is saved in `players.json`.
 The browser game fills the available page height, with controls and status in
 the sidebar; it resizes with the browser window.
 

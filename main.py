@@ -1,17 +1,13 @@
 import turtle
 import random
 import json
-import hashlib
-import hmac
 import math
 import os
-import secrets
 import shutil
 import tempfile
 import atexit
 import sys
 from PIL import Image
-from tkinter import simpledialog
 
 # =========================
 # הגדרות המשחק
@@ -285,7 +281,7 @@ def leaderboard_entries():
             points = 0
         entries.append((points, name.strip()))
 
-        entries.extend(web_leaderboard_entries)
+    entries.extend(web_leaderboard_entries)
     entries.sort(key=lambda entry: (-entry[0], entry[1].casefold()))
     return entries[:10]
 
@@ -320,9 +316,6 @@ def set_web_leaderboard(entries_json):
 
 if sys.platform == "emscripten":
         set_web_leaderboard(globals().get("web_leaderboard") or "[]")
-
-
-password_hash_iterations = 310000
 
 
 player_profiles_file = os.path.join(
@@ -389,15 +382,6 @@ def save_player_profile():
         return
 
     profile_key = current_player_name.casefold()
-    existing_profile = player_profiles.get(profile_key, {})
-    credentials = {}
-    if isinstance(existing_profile, dict):
-        credentials = {
-            key: existing_profile[key]
-            for key in ("password_salt", "password_hash")
-            if key in existing_profile
-        }
-
     player_profiles[profile_key] = {
         "name": current_player_name,
         "high_score": high_score,
@@ -411,7 +395,6 @@ def save_player_profile():
         "bonus_score_upgrade_level": bonus_score_upgrade_level,
         "power_shot_upgrade_level": power_shot_upgrade_level,
         "shield_upgrade_level": shield_upgrade_level,
-        **credentials,
     }
     if sys.platform == "emscripten":
         web_save_profile = globals().get("web_save_profile")
@@ -476,95 +459,6 @@ def load_player_profile(name):
     )
     save_player_profile()
     save_last_player_name(name)
-
-
-def is_valid_password(password):
-    return (
-        isinstance(password, str) and
-        1 <= len(password) <= 6 and
-        all("0" <= digit <= "9" for digit in password)
-    )
-
-
-def hash_player_password(password, salt):
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        password_hash_iterations
-    )
-
-
-def password_matches(password, profile):
-    try:
-        salt = bytes.fromhex(profile["password_salt"])
-        expected_hash = bytes.fromhex(profile["password_hash"])
-    except (KeyError, TypeError, ValueError):
-        return False
-
-    if len(salt) != 16 or len(expected_hash) != 32:
-        return False
-
-    actual_hash = hash_player_password(password, salt)
-    return hmac.compare_digest(actual_hash, expected_hash)
-
-
-def ask_for_password(prompt):
-    return simpledialog.askstring(
-        "SPACE WAR",
-        prompt,
-        parent=screen.getcanvas(),
-        show="*"
-    )
-
-
-def set_player_password(name, password):
-    profile_key = name.casefold()
-    profile = player_profiles.get(profile_key, {})
-    if not isinstance(profile, dict):
-        profile = {}
-
-    salt = secrets.token_bytes(16)
-    profile["name"] = name
-    profile["password_salt"] = salt.hex()
-    profile["password_hash"] = hash_player_password(password, salt).hex()
-    player_profiles[profile_key] = profile
-
-
-def create_player_password(name):
-    while True:
-        password = ask_for_password(
-            "Create a password using 1 to 6 digits:"
-        )
-        if password is None:
-            return False
-        if not is_valid_password(password):
-            show_notification("Password must contain 1 to 6 digits.", "orange")
-            continue
-
-        confirmation = ask_for_password("Enter the password again:")
-        if confirmation is None:
-            return False
-        if confirmation != password:
-            show_notification("Passwords do not match.", "orange")
-            continue
-
-        set_player_password(name, password)
-        return True
-
-
-def authenticate_player(name, profile):
-    for _ in range(5):
-        password = ask_for_password("Enter your password:")
-        if password is None:
-            return False
-        if not is_valid_password(password):
-            show_notification("Password must contain 1 to 6 digits.", "orange")
-            continue
-        if password_matches(password, profile):
-            return True
-        show_notification("Incorrect password.", "orange")
-    return False
 
 
 def award_coins(amount):
@@ -3443,11 +3337,6 @@ shop_button.hideturtle()
 shop_button.penup()
 shop_button.speed(0)
 
-switch_player_button = turtle.Turtle()
-switch_player_button.hideturtle()
-switch_player_button.penup()
-switch_player_button.speed(0)
-
 leaderboard_button = turtle.Turtle()
 leaderboard_button.hideturtle()
 leaderboard_button.penup()
@@ -3528,8 +3417,6 @@ def clear_game_objects():
     game_over_message.hideturtle()
     exit_button.clear()
     exit_button.hideturtle()
-    switch_player_button.clear()
-    switch_player_button.hideturtle()
     leaderboard_ui.clear()
     leaderboard_ui.hideturtle()
     leaderboard_button.clear()
@@ -3616,28 +3503,6 @@ def draw_lobby_shop_back_button():
         font=("Arial", 10, "bold")
     )
     shop_button.hideturtle()
-
-
-def draw_switch_player_button():
-    switch_player_button.clear()
-    switch_player_button.goto(0, -195)
-    switch_player_button.pencolor("white")
-    switch_player_button.fillcolor("darkslateblue")
-    switch_player_button.begin_fill()
-    switch_player_button.goto(-130, -195)
-    switch_player_button.goto(-130, -135)
-    switch_player_button.goto(130, -135)
-    switch_player_button.goto(130, -195)
-    switch_player_button.goto(0, -195)
-    switch_player_button.end_fill()
-    switch_player_button.goto(0, -177)
-    switch_player_button.color("white")
-    switch_player_button.write(
-        "SWITCH PLAYER",
-        align="center",
-        font=("Arial", 16, "bold")
-    )
-    switch_player_button.hideturtle()
 
 
 def draw_leaderboard_button():
@@ -3848,48 +3713,6 @@ def return_to_lobby():
     show_lobby()
 
 
-def prompt_for_player():
-    while True:
-        entered_name = screen.textinput(
-            "SPACE WAR",
-            "What is your name? (up to 24 characters)"
-        )
-        if entered_name is None:
-            return False
-
-        entered_name = entered_name.strip()
-        if not entered_name:
-            show_notification("A name is required to continue.", "orange")
-            continue
-        if len(entered_name) > 24:
-            show_notification("Name must be 24 characters or fewer.", "orange")
-            continue
-
-        profile = player_profiles.get(entered_name.casefold(), {})
-        if not isinstance(profile, dict):
-            profile = {}
-        has_password = (
-            "password_salt" in profile or
-            "password_hash" in profile
-        )
-        if has_password:
-            if not authenticate_player(entered_name, profile):
-                return False
-        elif not create_player_password(entered_name):
-            return False
-
-        load_player_profile(entered_name)
-        notification.clear()
-        return True
-
-
-def switch_player():
-    if sys.platform == "emscripten":
-        return
-    prompt_for_player()
-    show_lobby()
-
-
 def show_lobby():
     global game_started, game_over, leaderboard_visible, revive_offer_active
     global lobby_shop_visible
@@ -3928,8 +3751,6 @@ def show_lobby():
     draw_coin_badge()
     draw_lobby_button()
     draw_shop_button()
-    if sys.platform != "emscripten":
-        draw_switch_player_button()
     draw_leaderboard_button()
     screen.onclick(lobby_click)
     screen.listen()
@@ -3993,8 +3814,6 @@ def start_game():
     lobby_button.hideturtle()
     shop_button.clear()
     shop_button.hideturtle()
-    switch_player_button.clear()
-    switch_player_button.hideturtle()
     leaderboard_button.clear()
     leaderboard_button.hideturtle()
     leaderboard_ui.clear()
@@ -4020,7 +3839,6 @@ def show_shop():
     lobby_title.clear()
     lobby_stats.clear()
     lobby_button.clear()
-    switch_player_button.clear()
     leaderboard_button.clear()
     leaderboard_ui.clear()
     lobby_button.hideturtle()
@@ -4041,12 +3859,6 @@ def lobby_click(x, y):
         start_game()
     elif -130 <= x <= 130 and -115 <= y <= -55:
         show_shop()
-    elif (
-        sys.platform != "emscripten" and
-        -130 <= x <= 130 and
-        -195 <= y <= -135
-    ):
-        switch_player()
 
 
 def shop_click(x, y):
@@ -4085,17 +3897,40 @@ def restore_or_select_player():
         return
 
     saved_name = load_last_player_name()
-    if saved_name is None and len(player_profiles) == 1:
-        profile = next(iter(player_profiles.values()))
-        if isinstance(profile, dict):
-            saved_name = profile.get("name")
-            if not isinstance(saved_name, str) or len(saved_name) > 24:
-                saved_name = None
+    if saved_name is None:
+        # Older versions stored several password-protected players; keep the best one.
+        best_score = -1
+        for profile in player_profiles.values():
+            if not isinstance(profile, dict):
+                continue
+            name = profile.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 24:
+                continue
+            try:
+                points = max(0, int(profile.get("high_score", 0)))
+            except (OverflowError, TypeError, ValueError):
+                points = 0
+            if points > best_score:
+                best_score = points
+                saved_name = name.strip()
 
-    if saved_name is not None:
-        load_player_profile(saved_name)
-    else:
-        prompt_for_player()
+    player_name = saved_name or "Player"
+    player_key = player_name.casefold()
+    kept_profile = player_profiles.get(player_key)
+    if not isinstance(kept_profile, dict):
+        kept_profile = next(
+            (
+                profile for profile in player_profiles.values()
+                if isinstance(profile, dict) and
+                isinstance(profile.get("name"), str) and
+                profile["name"].strip().casefold() == player_key
+            ),
+            None
+        )
+    player_profiles.clear()
+    if kept_profile is not None:
+        player_profiles[player_key] = kept_profile
+    load_player_profile(player_name)
 
 
 restore_or_select_player()
